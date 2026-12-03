@@ -117,6 +117,7 @@ import com.nwx.expensetracker.data.Expense
 import com.nwx.expensetracker.data.Money
 import com.nwx.expensetracker.data.Period
 import com.nwx.expensetracker.data.PeriodType
+import com.nwx.expensetracker.data.PlanStatus
 import com.nwx.expensetracker.data.Repository
 import com.nwx.expensetracker.data.TIME_FORMAT
 import com.nwx.expensetracker.data.ThaiDate
@@ -130,22 +131,31 @@ import kotlinx.coroutines.withContext
 import java.time.LocalDate
 import kotlin.math.abs
 
+/** The daily budget card's data: the current or just-finished plan, and which card the user closed. */
+private class PlanCardData(val status: PlanStatus?, val dismissed: Long)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DashboardScreen(
     period: Period,
+    today: LocalDate,
     listState: LazyListState,
     onPeriodChange: (Period) -> Unit,
     onAdd: () -> Unit,
     onSlip: (Uri) -> Unit,
     onEdit: (Long) -> Unit,
     onSettings: () -> Unit,
+    onPlan: () -> Unit,
+    onNewPlan: () -> Unit,
 ) {
     val context = LocalContext.current
     val repo = remember { Repository.get(context) }
     val version by repo.changes.collectAsState()
     val data by produceState<DashboardData?>(null, period, version) {
         value = withContext(Dispatchers.IO) { repo.dashboard(period) }
+    }
+    val planCard by produceState<PlanCardData?>(null, today, version) {
+        value = withContext(Dispatchers.IO) { PlanCardData(repo.plans.dashboardStatus(today), repo.planCardDismissed) }
     }
     var filterCategory by remember(period) { mutableStateOf<Long?>(null) }
     var showPicker by remember { mutableStateOf(false) }
@@ -229,13 +239,25 @@ fun DashboardScreen(
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 100.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            // The plan card shares the first item with the period selector: a card that loads in as
+            // an item of its own above the first one would be put above the visible part of the list.
             item(key = "type") {
-                PeriodTypeSelector(period.type) { type ->
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    onPeriodChange(
-                        if (type == PeriodType.RANGE) Period(type, period.start, period.end)
-                        else Period.of(type, period.anchor())
-                    )
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    planCard?.let { card ->
+                        PlanCardSlot(
+                            card = card,
+                            onOpen = onPlan,
+                            onNewPlan = onNewPlan,
+                            onDismiss = { id -> scope.launch(Dispatchers.IO) { repo.planCardDismissed = id } },
+                        )
+                    }
+                    PeriodTypeSelector(period.type) { type ->
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onPeriodChange(
+                            if (type == PeriodType.RANGE) Period(type, period.start, period.end)
+                            else Period.of(type, period.anchor())
+                        )
+                    }
                 }
             }
             item(key = "nav") {
@@ -304,6 +326,21 @@ fun DashboardScreen(
                 onPeriodChange(it)
             },
         )
+    }
+}
+
+/** Today's budget while a plan runs, the result once it ends, or an invitation to start one. */
+@Composable
+private fun PlanCardSlot(card: PlanCardData, onOpen: () -> Unit, onNewPlan: () -> Unit, onDismiss: (Long) -> Unit) {
+    val status = card.status
+    when {
+        status == null -> if (card.dismissed != Repository.INVITE_DISMISSED) {
+            Appear { PlanInviteCard(onStart = onNewPlan, onDismiss = { onDismiss(Repository.INVITE_DISMISSED) }) }
+        }
+        status.finished -> if (card.dismissed != status.plan.id) {
+            Appear { PlanFinishedCard(status, onNewPlan = onNewPlan, onOpen = onOpen, onDismiss = { onDismiss(status.plan.id) }) }
+        }
+        status.today != null -> Appear { TodayBudgetCard(status, onClick = onOpen) }
     }
 }
 
@@ -390,7 +427,7 @@ private fun PeriodNavigator(period: Period, onShift: (Int) -> Unit, onPick: () -
 }
 
 @Composable
-private fun SectionCard(title: String?, content: @Composable () -> Unit) {
+internal fun SectionCard(title: String?, content: @Composable () -> Unit) {
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(20.dp),
@@ -544,7 +581,7 @@ private fun SummaryCard(d: DashboardData, period: Period) {
 
 /** Emoji that pops in with a springy bounce whenever the mood changes. */
 @Composable
-private fun MoodEmoji(emoji: String) {
+internal fun MoodEmoji(emoji: String) {
     val scale = remember { Animatable(0f) }
     LaunchedEffect(emoji) {
         scale.snapTo(0.3f)
@@ -886,7 +923,13 @@ private fun ExpenseRow(e: Expense, d: DashboardData, onEdit: (Long) -> Unit) {
                 Text(e.note.ifBlank { cat.name }, maxLines = 1, overflow = TextOverflow.Ellipsis)
             },
             supportingContent = {
-                Text("${cat.name} · ${e.time.toLocalDateTime().format(TIME_FORMAT)} น.")
+                Text(
+                    "${cat.name} · ${e.time.toLocalDateTime().format(TIME_FORMAT)} น." + when {
+                        e.billId != null -> " · จ่ายบิล"
+                        e.excluded -> " · ไม่นับในงบ"
+                        else -> ""
+                    }
+                )
             },
             trailingContent = {
                 Text(

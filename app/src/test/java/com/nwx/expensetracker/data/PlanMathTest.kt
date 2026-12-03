@@ -93,12 +93,34 @@ class PlanMathTest {
     }
 
     @Test
+    fun slipSuggestsTheUnpaidBillItPays() {
+        val phone = Bill(2, "ค่าโทรศัพท์", 60_000)
+        val gym = Bill(3, "ฟิตเนส", 60_000)
+        val unpaid = listOf(
+            BillStatus(rent, 350_000, 0, null),
+            BillStatus(phone, 60_000, 0, null),
+            BillStatus(gym, 60_000, 0, null),
+        )
+        assertEquals(rent, PlanMath.suggestBill(unpaid, 350_000, listOf("นาย ก. ใจดี")))
+        // The name wins over the amount.
+        assertEquals(phone, PlanMath.suggestBill(unpaid, 350_000, listOf("ค่าโทรศัพท์ ธ.ค.")))
+        // Two bills of 600: the amount alone can't tell which.
+        assertNull(PlanMath.suggestBill(unpaid, 60_000, emptyList()))
+        assertNull(PlanMath.suggestBill(unpaid, 12_345, listOf("ร้านกาแฟ")))
+        // A bill already paid isn't offered again.
+        val rentPaid = unpaid.map { if (it.bill == rent) it.copy(paid = 350_000, paidOn = d(2026, 11, 27)) else it }
+        assertNull(PlanMath.suggestBill(rentPaid, 350_000, listOf("ค่าเช่า")))
+    }
+
+    @Test
     fun suggestedTargetLeavesTheUsualDailySpending() {
         // 15,000 − 3,500 bills − 1,000 reserve − 250 × 30 days = 3,000
         assertEquals(300_000L, PlanMath.targetFor(25_000, plan, bills = 350_000, income = 0))
         // Rounded down to whole hundreds of baht.
         assertEquals(290_000L, PlanMath.targetFor(25_030, plan, bills = 350_000, income = 0))
-        // Never negative.
-        assertEquals(0L, PlanMath.targetFor(100_000, plan, bills = 350_000, income = 0))
+        // Less than 100 baht to spare still allows no target at all.
+        assertEquals(0L, PlanMath.targetFor(34_830, plan, bills = 350_000, income = 0))
+        // Not even with no target: nothing to suggest.
+        assertNull(PlanMath.targetFor(100_000, plan, bills = 350_000, income = 0))
     }
 }

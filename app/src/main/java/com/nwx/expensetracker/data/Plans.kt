@@ -215,9 +215,26 @@ object PlanMath {
         return total / days
     }
 
-    /** The largest target that still leaves [perDay] for every day, rounded down to 100 baht. */
-    fun targetFor(perDay: Long, plan: Plan, bills: Long, income: Long): Long {
+    /**
+     * The unpaid bill a slip most likely pays: one whose name appears in [texts] (the slip's memo and
+     * receiver), otherwise the only unpaid bill planned at exactly [amount].
+     */
+    fun suggestBill(bills: List<BillStatus>, amount: Long?, texts: List<String>): Bill? {
+        val unpaid = bills.filter { !it.isPaid }
+        unpaid.firstOrNull { b ->
+            val name = b.bill.name.trim()
+            name.length >= 2 && texts.any { it.contains(name, ignoreCase = true) }
+        }?.let { return it.bill }
+        if (amount == null) return null
+        return unpaid.singleOrNull { it.planned == amount }?.bill
+    }
+
+    /**
+     * The largest target that still leaves [perDay] for every day, rounded down to 100 baht; null when
+     * even no target leaves that much.
+     */
+    fun targetFor(perDay: Long, plan: Plan, bills: Long, income: Long): Long? {
         val target = plan.startingMoney + income - bills - plan.reserve - perDay * plan.days
-        return (target / 10_000 * 10_000).coerceAtLeast(0)
+        return if (target < 0) null else target / 10_000 * 10_000
     }
 }

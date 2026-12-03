@@ -113,6 +113,16 @@ private val BackOut = Easing { x ->
     1f + c3 * t * t * t + c1 * t * t
 }
 
+/**
+ * What a money field keeps while typing: digits and one '.', at most 2 decimals and 12 characters.
+ * Null rejects the edit, so the field keeps its previous text.
+ */
+internal fun moneyInput(input: String): String? {
+    val cleaned = input.filter { it.isDigit() || it == '.' }
+    val parts = cleaned.split('.')
+    return if (parts.size <= 2 && (parts.getOrNull(1)?.length ?: 0) <= 2 && cleaned.length <= 12) cleaned else null
+}
+
 /** Colored circle with the category emoji. */
 @Composable
 fun CategoryBadge(category: Category, size: Dp = 40.dp) {
@@ -172,17 +182,27 @@ fun AnimatedMoney(
     )
 }
 
-/** Bars grow in with a stagger; tap a bar for a tooltip. Dashed line = average. */
+/**
+ * Bars grow in with a stagger; tap a bar for a tooltip. Dashed line = average.
+ * With [limits] (one per bar), each bar gets a line at its limit instead, and bars over it turn red.
+ */
 @Composable
-fun BarChart(bars: List<Bar>, modifier: Modifier = Modifier, color: Color = MaterialTheme.colorScheme.primary) {
+fun BarChart(
+    bars: List<Bar>,
+    modifier: Modifier = Modifier,
+    color: Color = MaterialTheme.colorScheme.primary,
+    limits: List<Long>? = null,
+) {
     if (bars.isEmpty()) return
     var selected by remember(bars) { mutableStateOf<Int?>(null) }
     val grow = remember(bars) { Animatable(0f) }
     LaunchedEffect(bars) { grow.animateTo(1f, tween(1100, easing = LinearEasing)) }
     val haptic = LocalHapticFeedback.current
 
-    val max = (bars.maxOfOrNull { it.value } ?: 0L).coerceAtLeast(1L)
+    val max = maxOf(bars.maxOfOrNull { it.value } ?: 0L, limits?.maxOrNull() ?: 0L).coerceAtLeast(1L)
     val avg = bars.sumOf { it.value } / bars.size
+    val overColor = MaterialTheme.colorScheme.error
+    val limitColor = MaterialTheme.colorScheme.tertiary
     val measurer = rememberTextMeasurer()
     val labelStyle = MaterialTheme.typography.labelSmall.copy(color = MaterialTheme.colorScheme.onSurfaceVariant)
     val tipStyle = MaterialTheme.typography.labelMedium.copy(
@@ -195,9 +215,14 @@ fun BarChart(bars: List<Bar>, modifier: Modifier = Modifier, color: Color = Mate
 
     Column(modifier) {
         val sel = selected?.let { bars.getOrNull(it) }
+        val selLimit = selected?.let { limits?.getOrNull(it) }
         Text(
-            text = if (sel != null) "${sel.detail}: ${Money.format(sel.value)}"
-            else "เส้นประ = ค่าเฉลี่ย ${Money.format(avg)} · แตะแท่งเพื่อดูยอด",
+            text = when {
+                sel != null && selLimit != null -> "${sel.detail}: ใช้ ${Money.format(sel.value)} · ลิมิต ${Money.format(selLimit)}"
+                sel != null -> "${sel.detail}: ${Money.format(sel.value)}"
+                limits != null -> "เส้น = ลิมิตของวัน · แท่งสีแดง = ใช้เกิน · แตะแท่งเพื่อดูยอด"
+                else -> "เส้นประ = ค่าเฉลี่ย ${Money.format(avg)} · แตะแท่งเพื่อดูยอด"
+            },
             style = MaterialTheme.typography.bodySmall,
             color = if (sel != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(bottom = 8.dp),
@@ -238,7 +263,9 @@ fun BarChart(bars: List<Bar>, modifier: Modifier = Modifier, color: Color = Mate
                     if (h > 0f) {
                         val x = i * slot + (slot - barWidth) / 2
                         val active = selected == null || selected == i
-                        val c = if (active) color else color.copy(alpha = 0.3f)
+                        val over = limits != null && bar.value > (limits.getOrNull(i) ?: Long.MAX_VALUE)
+                        val base = if (over) overColor else color
+                        val c = if (active) base else base.copy(alpha = 0.3f)
                         drawRoundRect(
                             brush = Brush.verticalGradient(
                                 colors = listOf(c, c.copy(alpha = c.alpha * 0.55f)),
@@ -262,7 +289,21 @@ fun BarChart(bars: List<Bar>, modifier: Modifier = Modifier, color: Color = Mate
                 }
             }
 
-            if (avg > 0) {
+            limits?.forEachIndexed { i, limit ->
+                if (i < n) {
+                    val y = chartHeight - limit.toFloat() / max * usable
+                    val inset = slot * 0.06f
+                    drawLine(
+                        color = limitColor,
+                        start = Offset(i * slot + inset, y),
+                        end = Offset((i + 1) * slot - inset, y),
+                        strokeWidth = 2.dp.toPx(),
+                        alpha = t.coerceIn(0f, 1f),
+                    )
+                }
+            }
+
+            if (avg > 0 && limits == null) {
                 val y = chartHeight - avg.toFloat() / max * usable
                 drawLine(
                     color = avgColor,

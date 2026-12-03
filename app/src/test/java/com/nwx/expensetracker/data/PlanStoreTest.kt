@@ -139,6 +139,17 @@ class PlanStoreTest {
     }
 
     @Test
+    fun aPlanCannotRunIntoALaterOne() {
+        val first = saved()
+        repo.plans.save(plan(from = day(20)), repo.plans.activeBills())
+        val trimmed = repo.plans.plan(first.id)!!
+        val longer = runCatching { repo.plans.save(trimmed.copy(end = day(25)), repo.plans.activeBills()) }
+        assertTrue(longer.isFailure)
+        assertEquals("nothing changed", day(19), repo.plans.plan(first.id)!!.end)
+        assertEquals(listOf(day(20), start), repo.plans.allPlans().map { it.start })
+    }
+
+    @Test
     fun dashboardShowsTheLastPlanUntilANewOneStarts() {
         val p = saved()
         spend(day(3), baht(1_000))

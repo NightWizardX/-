@@ -36,14 +36,22 @@ import com.nwx.expensetracker.ui.AppTheme
 import com.nwx.expensetracker.ui.CategoriesScreen
 import com.nwx.expensetracker.ui.DashboardScreen
 import com.nwx.expensetracker.ui.EditExpenseScreen
+import com.nwx.expensetracker.ui.PlanEditScreen
+import com.nwx.expensetracker.ui.PlanScreen
 import com.nwx.expensetracker.ui.SettingsScreen
+import kotlinx.coroutines.delay
 import java.net.URLDecoder
 import java.net.URLEncoder
+import java.time.Duration
 import java.time.LocalDate
+import java.time.LocalDateTime
 
 class MainActivity : ComponentActivity() {
     /** A slip image shared to the app ("แชร์" → บันทึกรายจ่าย), waiting to be opened. */
     private val sharedSlip = mutableStateOf<String?>(null)
+
+    /** The day the daily budget is for. Moves on at midnight, and when the app comes back after a while. */
+    private val today = mutableStateOf(LocalDate.now())
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -51,8 +59,14 @@ class MainActivity : ComponentActivity() {
         // After a restart the saved screen stack already holds the shared slip.
         if (savedInstanceState == null) sharedSlip.value = slipFrom(intent)
         setContent {
-            AppTheme { App(sharedSlip) }
+            AppTheme { App(sharedSlip, today) }
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // The midnight timer doesn't run while the phone sleeps; catch up when the app is opened again.
+        today.value = LocalDate.now()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -99,11 +113,24 @@ private sealed interface Screen {
         override val route = "categories"
     }
 
+    /** A savings plan; [planId] null = the current one. */
+    data class PlanOverview(val planId: Long?) : Screen {
+        override val route: String get() = "plan" + (planId?.let { "/$it" } ?: "")
+    }
+
+    /** Edits plan [planId], or with null sets up a new period starting today. */
+    data class PlanEdit(val planId: Long?) : Screen {
+        override val route: String get() = "plan-edit/${planId ?: "new"}"
+    }
+
     companion object {
         fun fromRoute(route: String): Screen? = when {
             route == Dashboard.route -> Dashboard
             route == Settings.route -> Settings
             route == Categories.route -> Categories
+            route == "plan" -> PlanOverview(null)
+            route.startsWith("plan/") -> route.removePrefix("plan/").toLongOrNull()?.let { PlanOverview(it) }
+            route.startsWith("plan-edit/") -> PlanEdit(route.removePrefix("plan-edit/").toLongOrNull())
             route.startsWith("edit/") -> {
                 val parts = route.split('/')
                 runCatching {
@@ -129,7 +156,7 @@ private val PeriodSaver = listSaver<Period, String>(
 )
 
 @Composable
-private fun App(sharedSlip: MutableState<String?>) {
+private fun App(sharedSlip: MutableState<String?>, todayState: MutableState<LocalDate>) {
     val context = LocalContext.current
     val repo = remember { Repository.get(context) }
     var stack by rememberSaveable(stateSaver = StackSaver) { mutableStateOf(listOf<Screen>(Screen.Dashboard)) }
@@ -137,6 +164,15 @@ private fun App(sharedSlip: MutableState<String?>) {
         mutableStateOf(Period.of(repo.lastPeriodType, LocalDate.now()))
     }
     val dashboardListState = rememberLazyListState()
+    val today = todayState.value
+
+    LaunchedEffect(Unit) {
+        while (true) {
+            val now = LocalDateTime.now()
+            delay(Duration.between(now, now.toLocalDate().plusDays(1).atStartOfDay()).toMillis() + 1_000)
+            todayState.value = LocalDate.now()
+        }
+    }
 
     fun push(screen: Screen) {
         stack = stack + screen
@@ -178,6 +214,7 @@ private fun App(sharedSlip: MutableState<String?>) {
         when (val screen = s.last()) {
             Screen.Dashboard -> DashboardScreen(
                 period = period,
+                today = today,
                 listState = dashboardListState,
                 onPeriodChange = {
                     period = it
@@ -191,17 +228,35 @@ private fun App(sharedSlip: MutableState<String?>) {
                 onSlip = { push(Screen.Edit(null, LocalDate.now(), it.toString())) },
                 onEdit = { push(Screen.Edit(it, LocalDate.now())) },
                 onSettings = { push(Screen.Settings) },
+                onPlan = { push(Screen.PlanOverview(null)) },
+                onNewPlan = { push(Screen.PlanEdit(null)) },
             )
             is Screen.Edit -> key(screen) {
                 EditExpenseScreen(
                     expenseId = screen.expenseId,
                     defaultDate = screen.date,
                     slipUri = screen.slip,
+                    today = today,
                     onDone = ::pop,
                 )
             }
-            Screen.Settings -> SettingsScreen(onBack = ::pop, onCategories = { push(Screen.Categories) })
+            Screen.Settings -> SettingsScreen(
+                onBack = ::pop,
+                onCategories = { push(Screen.Categories) },
+                onPlan = { push(Screen.PlanOverview(null)) },
+            )
             Screen.Categories -> CategoriesScreen(onBack = ::pop)
+            is Screen.PlanOverview -> PlanScreen(
+                planId = screen.planId,
+                today = today,
+                onBack = ::pop,
+                onEdit = { push(Screen.PlanEdit(it)) },
+                onNewPlan = { push(Screen.PlanEdit(null)) },
+                onOpenPlan = { push(Screen.PlanOverview(it)) },
+            )
+            is Screen.PlanEdit -> key(screen) {
+                PlanEditScreen(planId = screen.planId, today = today, onDone = ::pop)
+            }
         }
     }
 }

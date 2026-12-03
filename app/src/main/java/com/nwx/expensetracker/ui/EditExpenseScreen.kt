@@ -54,6 +54,7 @@ import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -73,10 +74,13 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.nwx.expensetracker.data.Bank
+import com.nwx.expensetracker.data.Bill
+import com.nwx.expensetracker.data.BudgetImpact
 import com.nwx.expensetracker.data.Category
 import com.nwx.expensetracker.data.Expense
 import com.nwx.expensetracker.data.MAX_NOTE_LENGTH
 import com.nwx.expensetracker.data.Money
+import com.nwx.expensetracker.data.PlanMath
 import com.nwx.expensetracker.data.Repository
 import com.nwx.expensetracker.data.SlipInfo
 import com.nwx.expensetracker.data.SlipReadException
@@ -123,10 +127,16 @@ private val SlipSaver = listSaver<SlipInfo?, String>(
     },
 )
 
-/** [slipUri]: a slip image to read as soon as the screen opens (picked on the dashboard or shared from another app). */
+/** The plan's bills that an expense on the chosen day can pay, and whether a plan covers that day. */
+private class BudgetChoices(val hasPlan: Boolean, val planBills: List<Bill>, val allBills: List<Bill>)
+
+/**
+ * [slipUri]: a slip image to read as soon as the screen opens (picked on the dashboard or shared from another app).
+ * [today]: the day whose budget the warning under the amount talks about.
+ */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
-fun EditExpenseScreen(expenseId: Long?, defaultDate: LocalDate, slipUri: String?, onDone: () -> Unit) {
+fun EditExpenseScreen(expenseId: Long?, defaultDate: LocalDate, slipUri: String?, today: LocalDate, onDone: () -> Unit) {
     val context = LocalContext.current
     val repo = remember { Repository.get(context) }
     val scope = rememberCoroutineScope()
@@ -141,6 +151,10 @@ fun EditExpenseScreen(expenseId: Long?, defaultDate: LocalDate, slipUri: String?
     var dateTime by rememberSaveable(stateSaver = LocalDateTimeSaver) {
         mutableStateOf(LocalDateTime.of(defaultDate, LocalTime.now().withSecond(0).withNano(0)))
     }
+    // Which bill this pays (it then comes out of the bill's money), or left out of the daily budget.
+    var billId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var excluded by rememberSaveable { mutableStateOf(false) }
+    var billFromSlip by remember { mutableStateOf(false) }
     var showDate by remember { mutableStateOf(false) }
     var showTime by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
@@ -158,6 +172,18 @@ fun EditExpenseScreen(expenseId: Long?, defaultDate: LocalDate, slipUri: String?
     val categories by produceState(emptyList<Category>()) {
         value = withContext(Dispatchers.IO) { repo.categories() }
     }
+    val version by repo.changes.collectAsState()
+    val expenseDate = dateTime.toLocalDate()
+    val budget by produceState<BudgetChoices?>(null, expenseDate, version) {
+        value = withContext(Dispatchers.IO) {
+            val plan = repo.plans.planOn(expenseDate)
+            BudgetChoices(plan != null, plan?.let { p -> repo.plans.planBills(p.id).map { it.first } }.orEmpty(), repo.plans.allBills())
+        }
+    }
+    // The expense as it is saved now, so the budget warning replaces it instead of counting it twice.
+    val original by produceState<Expense?>(null, expenseId) {
+        if (expenseId != null) value = withContext(Dispatchers.IO) { repo.expense(expenseId) }
+    }
     val amountFocus = remember { FocusRequester() }
 
     LaunchedEffect(expenseId) {
@@ -174,6 +200,8 @@ fun EditExpenseScreen(expenseId: Long?, defaultDate: LocalDate, slipUri: String?
             categoryId = e.categoryId
             note = e.note
             dateTime = e.time.toLocalDateTime()
+            billId = e.billId
+            excluded = e.excluded
             loaded = true
         } else if (slipUri == null) {
             delay(150)
@@ -207,6 +235,20 @@ fun EditExpenseScreen(expenseId: Long?, defaultDate: LocalDate, slipUri: String?
         val earlier = withContext(Dispatchers.IO) { listOfNotNull(info.memo, info.receiver).firstNotNullOfOrNull { repo.categoryForNote(it) } }
         val named = info.memo?.let { m -> categories.firstOrNull { !it.hidden && it.name.length >= 2 && it.name in m }?.id }
         (earlier ?: named)?.let { categoryId = it }
+        // A slip that pays one of the plan's unpaid bills (its name is in the slip, or it is the only
+        // bill of exactly this amount) is marked as paying it; the chip shows it and can undo it.
+        if (billId == null && !excluded) {
+            val date = dateTime.toLocalDate()
+            val bill = withContext(Dispatchers.IO) {
+                repo.plans.planOn(date)?.let { plan ->
+                    PlanMath.suggestBill(repo.plans.status(plan, date).bills, info.amount, listOfNotNull(info.memo, info.receiver))
+                }
+            }
+            if (bill != null) {
+                billId = bill.id
+                billFromSlip = true
+            }
+        }
         slip = info
     }
 
@@ -244,6 +286,27 @@ fun EditExpenseScreen(expenseId: Long?, defaultDate: LocalDate, slipUri: String?
         }
     }
 
+    // How this entry changes today's budget, shown under the amount while typing.
+    var impact by remember { mutableStateOf<BudgetImpact?>(null) }
+    LaunchedEffect(amountText, dateTime, billId, excluded, original, loaded, today) {
+        val amount = Money.parse(amountText)
+        if (amount == null || !loaded || (expenseId != null && original == null)) {
+            impact = null
+            return@LaunchedEffect
+        }
+        delay(200)
+        val draft = Expense(
+            id = expenseId ?: 0L,
+            amount = amount,
+            categoryId = categoryId,
+            note = "",
+            time = dateTime.toMillis(),
+            billId = billId,
+            excluded = excluded,
+        )
+        impact = withContext(Dispatchers.IO) { repo.plans.impact(today, original, draft) }
+    }
+
     fun save() {
         if (saving || !loaded || reading != null) return
         val amount = Money.parse(amountText)
@@ -261,6 +324,8 @@ fun EditExpenseScreen(expenseId: Long?, defaultDate: LocalDate, slipUri: String?
             categoryId = categoryId,
             note = note.trim(),
             time = dateTime.toMillis(),
+            billId = billId,
+            excluded = excluded,
         )
         saving = true
         scope.launch {
@@ -334,10 +399,8 @@ fun EditExpenseScreen(expenseId: Long?, defaultDate: LocalDate, slipUri: String?
             OutlinedTextField(
                 value = amountText,
                 onValueChange = { input ->
-                    val cleaned = input.filter { it.isDigit() || it == '.' }
-                    val parts = cleaned.split('.')
-                    if (parts.size <= 2 && (parts.getOrNull(1)?.length ?: 0) <= 2 && cleaned.length <= 12) {
-                        amountText = cleaned
+                    moneyInput(input)?.let {
+                        amountText = it
                         amountError = false
                     }
                 },
@@ -354,6 +417,14 @@ fun EditExpenseScreen(expenseId: Long?, defaultDate: LocalDate, slipUri: String?
                     .padding(top = if (isNew) 0.dp else 8.dp)
                     .focusRequester(amountFocus),
             )
+            impact?.let { impactMessage(it) }?.let { (text, warn) ->
+                Text(
+                    text,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = if (warn) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                    fontWeight = if (warn) FontWeight.SemiBold else FontWeight.Normal,
+                )
+            }
 
             Text("หมวดหมู่", style = MaterialTheme.typography.titleSmall)
             FlowRow(
@@ -365,6 +436,50 @@ fun EditExpenseScreen(expenseId: Long?, defaultDate: LocalDate, slipUri: String?
                         selected = cat.id == categoryId,
                         onClick = { categoryId = cat.id },
                         label = { Text("${cat.emoji} ${cat.name}") },
+                    )
+                }
+            }
+
+            val choices = budget
+            if (choices != null && (choices.hasPlan || billId != null || excluded)) {
+                Text("งบรายวัน", style = MaterialTheme.typography.titleSmall)
+                // The plan's bills, and the bill this already pays if that one isn't in the plan.
+                val bills = choices.planBills + choices.allBills.filter { b -> b.id == billId && choices.planBills.none { it.id == b.id } }
+                Column {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        bills.forEach { b ->
+                            FilterChip(
+                                selected = billId == b.id,
+                                onClick = {
+                                    billId = if (billId == b.id) null else b.id
+                                    if (billId != null) excluded = false
+                                    billFromSlip = false
+                                },
+                                label = { Text("จ่ายบิล: ${b.name}") },
+                            )
+                        }
+                        FilterChip(
+                            selected = excluded,
+                            onClick = {
+                                excluded = !excluded
+                                if (excluded) billId = null
+                                billFromSlip = false
+                            },
+                            label = { Text("ไม่นับในงบ") },
+                        )
+                    }
+                    Text(
+                        when {
+                            billId != null && billFromSlip -> "เลือกบิลนี้ให้จากสลิป แตะอีกครั้งถ้าไม่ใช่ · ไม่ลดลิมิตรายวัน เพราะกันเงินไว้ให้บิลแล้ว"
+                            billId != null -> "ไม่ลดลิมิตรายวัน เพราะกันเงินไว้ให้บิลนี้แล้ว"
+                            excluded -> "ไม่ลดลิมิตรายวัน เช่น จ่ายบิลบัตรเครดิตที่บันทึกตอนรูดไปแล้ว"
+                            else -> "นับในลิมิตรายวัน"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
             }
@@ -452,5 +567,19 @@ fun EditExpenseScreen(expenseId: Long?, defaultDate: LocalDate, slipUri: String?
             },
             dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("ยกเลิก") } },
         )
+    }
+}
+
+/** The line under the amount: how this entry changes today's budget. Second: whether it is a warning. */
+private fun impactMessage(impact: BudgetImpact): Pair<String, Boolean>? {
+    val before = impact.before
+    val after = impact.after
+    return when {
+        after.remaining < 0 && after.remaining < before.remaining ->
+            "เกินลิมิตวันนี้ ${Money.format(-after.remaining)}" +
+                (impact.tomorrowLimit?.let { " · พรุ่งนี้ใช้ได้วันละ ${Money.format(it)}" } ?: " · วันนี้เป็นวันสุดท้ายของรอบ") to true
+        after.limit != before.limit -> "ลิมิตวันนี้ ${Money.format(before.limit)} → ${Money.format(after.limit)}" to (after.limit < before.limit)
+        after.spent != before.spent -> "หลังบันทึก วันนี้ใช้ได้อีก ${Money.format(after.remaining)}" to false
+        else -> null
     }
 }

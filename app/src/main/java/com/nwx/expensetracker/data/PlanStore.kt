@@ -45,10 +45,13 @@ class PlanStore internal constructor(private val repo: Repository, private val h
 
     fun plan(id: Long): Plan? = readPlans("WHERE id = ?", arrayOf(id.toString())).firstOrNull()
 
+    /** Every plan, the latest first. */
+    fun allPlans(): List<Plan> = readPlans("", null)
+
     /**
      * Saves [plan] with its [bills], which also become the bills a new plan starts with. A new plan
      * that overlaps an earlier one ends that one the day before (one that began the same day is
-     * replaced). Returns the plan's id.
+     * replaced). No plan may start inside this one's period after its first day. Returns the plan's id.
      */
     fun save(plan: Plan, bills: List<Bill>): Long {
         require(!plan.end.isBefore(plan.start) && plan.days <= Plan.MAX_DAYS) { "bad period" }
@@ -58,6 +61,12 @@ class PlanStore internal constructor(private val repo: Repository, private val h
         val id: Long
         db.beginTransaction()
         try {
+            val later = readPlans(
+                db,
+                "WHERE id != ? AND start_date > ? AND start_date <= ?",
+                arrayOf(plan.id.toString(), plan.start.toString(), plan.end.toString()),
+            )
+            require(later.isEmpty()) { "overlaps a later plan" }
             val billIds = bills.mapIndexed { i, b ->
                 val values = ContentValues().apply {
                     put("name", safeTake(b.name.trim(), Bill.MAX_NAME_LENGTH))

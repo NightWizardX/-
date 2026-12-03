@@ -78,7 +78,7 @@ import java.time.LocalDate
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SettingsScreen(onBack: () -> Unit, onCategories: () -> Unit) {
+fun SettingsScreen(onBack: () -> Unit, onCategories: () -> Unit, onPlan: () -> Unit) {
     val context = LocalContext.current
     val repo = remember { Repository.get(context) }
     val scope = rememberCoroutineScope()
@@ -126,7 +126,17 @@ fun SettingsScreen(onBack: () -> Unit, onCategories: () -> Unit) {
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            SettingsCard("งบประมาณต่อเดือน", "แสดงแถบงบในหน้าสรุปรายเดือน และรายปี (งบ × 12) เว้นว่าง = ไม่ใช้งบ") {
+            SettingsCard(
+                "แผนเก็บเงินรายวัน",
+                "บอกเงินที่มี วันเงินเข้า บิล และเป้าเก็บเงิน แอปจะบอกทุกวันว่าใช้ได้อีกเท่าไร",
+            ) {
+                OutlinedButton(onClick = onPlan, modifier = Modifier.fillMaxWidth()) { Text("เปิดแผนเก็บเงิน") }
+            }
+
+            SettingsCard(
+                "งบประมาณต่อเดือน",
+                "แสดงแถบงบในหน้าสรุปรายเดือน และรายปี (งบ × 12) แยกจากแผนเก็บเงิน เว้นว่าง = ไม่ใช้งบ",
+            ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     OutlinedTextField(
                         value = budgetText,
@@ -235,11 +245,10 @@ fun CategoriesScreen(onBack: () -> Unit) {
                     headlineContent = {
                         Text(cat.name, color = if (cat.hidden) MaterialTheme.colorScheme.onSurfaceVariant else Color.Unspecified)
                     },
-                    supportingContent = if (cat.hidden) {
-                        { Text("ซ่อนอยู่ – ไม่แสดงตอนบันทึก") }
-                    } else {
-                        null
-                    },
+                    supportingContent = listOfNotNull(
+                        "ซ่อนอยู่ – ไม่แสดงตอนบันทึก".takeIf { cat.hidden },
+                        "ค่าใช้จ่ายคงที่".takeIf { cat.fixed },
+                    ).takeIf { it.isNotEmpty() }?.let { lines -> { Text(lines.joinToString(" · ")) } },
                 )
                 HorizontalDivider()
             }
@@ -281,6 +290,7 @@ private fun CategoryDialog(
     var emoji by remember { mutableStateOf(initial.emoji) }
     var color by remember { mutableStateOf(initial.color) }
     var visible by remember { mutableStateOf(!initial.hidden) }
+    var fixed by remember { mutableStateOf(initial.fixed) }
     val isNew = initial.id == 0L
 
     AlertDialog(
@@ -323,6 +333,17 @@ private fun CategoryDialog(
                         )
                     }
                 }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("ค่าใช้จ่ายคงที่")
+                        Text(
+                            "เช่น ค่าเช่า ค่าน้ำไฟ ไม่นับตอนดูว่าปกติใช้วันละเท่าไร",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(checked = fixed, onCheckedChange = { fixed = it })
+                }
                 if (!isNew) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("แสดงตอนบันทึกรายจ่าย", modifier = Modifier.weight(1f))
@@ -334,7 +355,7 @@ private fun CategoryDialog(
         confirmButton = {
             TextButton(
                 enabled = name.isNotBlank() && emoji.isNotBlank(),
-                onClick = { onSave(initial.copy(name = name.trim(), emoji = emoji.trim(), color = color, hidden = !visible)) },
+                onClick = { onSave(initial.copy(name = name.trim(), emoji = emoji.trim(), color = color, hidden = !visible, fixed = fixed)) },
             ) { Text("บันทึก") }
         },
         dismissButton = {
