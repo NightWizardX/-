@@ -12,56 +12,38 @@ concurrency:
   group: build-${{ github.ref }}
   cancel-in-progress: true
 
+# Actions are pinned to the commit of their release tag (Dependabot keeps them up to date), so a
+# moved tag can't change what runs here.
 jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    outputs:
-      signed: ${{ steps.build.outputs.signed }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4.9.1
         with:
           distribution: temurin
           java-version: 17
 
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4.4.3
         with:
           gradle-version: "8.11.1"
 
+      # No signing key in this job: it runs for every branch, and the build runs code from Gradle
+      # plugins and libraries. The APK is signed with this machine's throwaway debug key; the release
+      # job signs it again with the real key. gradle/verification-metadata.xml pins the JitPack library.
       - name: Test and build release APK
-        id: build
-        env:
-          KEYSTORE_BASE64: ${{ secrets.SIGNING_KEYSTORE_BASE64 }}
-          KEY_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
         run: |
-          KS="$KEYSTORE_BASE64"
-          PW="$(printf '%s' "$KEY_PASSWORD" | tr -d '[:space:]')"
-          if [ -n "$KS" ]; then
-            # Easy mix-up when pasting on a phone: the two values end up in each other's secret.
-            if [ "${#KS}" -lt 200 ] && [ "${#PW}" -ge 200 ]; then
-              echo "::warning::SIGNING_KEYSTORE_BASE64 and SIGNING_PASSWORD look swapped; using them the other way round. Please swap them in the repository settings."
-              SWAP="$KS"; KS="$PW"; PW="$(printf '%s' "$SWAP" | tr -d '[:space:]')"
-            fi
-            # Tolerate extra words pasted around the value (e.g. a "Name: ..." line): use the one long token.
-            LONG="$(printf '%s' "$KS" | tr -s '[:space:]' '\n' | awk 'length >= 1000 && !found { print; found = 1 }')"
-            if [ -n "$LONG" ]; then KS="$LONG"; fi
-            printf '%s' "$KS" | base64 --decode --ignore-garbage > "$RUNNER_TEMP/release.p12" 2>/dev/null || true
-            if ! keytool -list -keystore "$RUNNER_TEMP/release.p12" -storetype PKCS12 -storepass "$PW" -alias expense-tracker > /dev/null 2>&1; then
-              echo "::error::The signing secrets don't open the keystore. SIGNING_KEYSTORE_BASE64 has ${#KS} characters (it should be several thousand, starting with MII); re-paste both secrets from SIGNING_KEYSTORE_BASE64.txt and SIGNING_PASSWORD.txt."
-              exit 1
-            fi
-            export SIGNING_KEYSTORE_FILE="$RUNNER_TEMP/release.p12" SIGNING_STORE_PASSWORD="$PW"
-            echo "signed=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "::warning::Secret SIGNING_KEYSTORE_BASE64 is not set: this APK is signed with a throwaway key, so it is kept as a run artifact and not published as a release. See README."
-            echo "signed=false" >> "$GITHUB_OUTPUT"
-          fi
           gradle testReleaseUnitTest assembleRelease --stacktrace
           cp app/build/outputs/apk/release/app-release.apk expense-tracker.apk
 
-      - uses: actions/upload-artifact@v4
+      - name: Check permissions, debuggable and exported components
+        run: python3 scripts/check-apk.py expense-tracker.apk
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: expense-tracker-apk
           path: expense-tracker.apk
@@ -69,27 +51,81 @@ jobs:
 
   release:
     needs: build
-    # Only the default branch (or a manual run) replaces the APK people install, and only when it is
-    # signed with the permanent key: a throwaway-signed APK can't update an installed copy.
-    if: >-
-      needs.build.outputs.signed == 'true' &&
-      (github.event_name == 'workflow_dispatch' || github.ref == format('refs/heads/{0}', github.event.repository.default_branch))
+    # Only the default branch replaces the APK people install.
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    # The signing secrets belong in this environment, limited to the default branch and with an
+    # approval before each release (see README).
+    environment: release
     permissions:
-      contents: write
+      contents: write # create the release and upload the APK to it
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: expense-tracker-apk
 
-      - uses: softprops/action-gh-release@v2
-        with:
-          tag_name: v1.0.${{ github.run_number }}
-          name: บันทึกรายจ่าย 1.0.${{ github.run_number }}
-          target_commitish: ${{ github.sha }}
-          make_latest: true
-          files: expense-tracker.apk
-          body: |
-            ดาวน์โหลด **expense-tracker.apk** ด้านล่าง แล้วเปิดบนมือถือ Android เพื่อติดตั้ง
-            Build จาก commit ${{ github.sha }}
+      # Uses only apksigner from the runner's Android SDK: no Gradle, no third-party code sees the key.
+      - name: Sign with the release key
+        id: sign
+        env:
+          KEYSTORE_BASE64: ${{ secrets.SIGNING_KEYSTORE_BASE64 }}
+          KEY_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
+        run: |
+          KS="$KEYSTORE_BASE64"
+          PW="$(printf '%s' "$KEY_PASSWORD" | tr -d '[:space:]')"
+          if [ -z "$KS" ]; then
+            echo "::warning::Secret SIGNING_KEYSTORE_BASE64 is not set, so nothing is published. The APK signed with a throwaway key is kept as a run artifact. See README."
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # Easy mix-up when pasting on a phone: the two values end up in each other's secret.
+          if [ "${#KS}" -lt 200 ] && [ "${#PW}" -ge 200 ]; then
+            echo "::warning::SIGNING_KEYSTORE_BASE64 and SIGNING_PASSWORD look swapped; using them the other way round. Please swap the two secrets in Settings."
+            SWAP="$KS"; KS="$PW"; PW="$(printf '%s' "$SWAP" | tr -d '[:space:]')"
+          fi
+          # Tolerate extra words pasted around the value (e.g. a "Name: ..." line): use the one long token.
+          LONG="$(printf '%s' "$KS" | tr -s '[:space:]' '\n' | awk 'length >= 1000 && !found { print; found = 1 }')"
+          if [ -n "$LONG" ]; then KS="$LONG"; fi
+          KEYSTORE="$RUNNER_TEMP/release.p12"
+          trap 'rm -f "$KEYSTORE"' EXIT
+          printf '%s' "$KS" | base64 --decode --ignore-garbage > "$KEYSTORE" 2>/dev/null || true
+          if ! keytool -list -keystore "$KEYSTORE" -storetype PKCS12 -storepass "$PW" -alias expense-tracker > /dev/null 2>&1; then
+            echo "::error::The signing secrets don't open the keystore. SIGNING_KEYSTORE_BASE64 has ${#KS} characters (it should be several thousand, starting with MII); re-paste both secrets from SIGNING_KEYSTORE_BASE64.txt and SIGNING_PASSWORD.txt."
+            exit 1
+          fi
+          export PATH="${JAVA_HOME_17_X64:-${JAVA_HOME:-/usr}}/bin:$PATH" PW
+          BUILD_TOOLS="$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -n 1)"
+          "$BUILD_TOOLS/apksigner" sign --ks "$KEYSTORE" --ks-type PKCS12 --ks-key-alias expense-tracker \
+            --ks-pass env:PW --key-pass env:PW --v4-signing-enabled false \
+            --out signed.apk expense-tracker.apk
+          CERTS="$("$BUILD_TOOLS/apksigner" verify --print-certs signed.apk)"
+          if [ "$(printf '%s\n' "$CERTS" | grep -c '^Signer #[0-9]* certificate SHA-256 digest:')" -ne 1 ]; then
+            echo "::error::The signed APK should have exactly one signer."
+            exit 1
+          fi
+          mv signed.apk expense-tracker.apk
+          echo "apk_sha256=$(sha256sum expense-tracker.apk | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+          echo "cert_sha256=$(printf '%s\n' "$CERTS" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')" >> "$GITHUB_OUTPUT"
+          echo "signed=true" >> "$GITHUB_OUTPUT"
+
+      # The GitHub CLI that comes with the runner, rather than a third-party action holding write access.
+      - name: Publish the release
+        if: steps.sign.outputs.signed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: 1.0.${{ github.run_number }}
+          APK_SHA256: ${{ steps.sign.outputs.apk_sha256 }}
+          CERT_SHA256: ${{ steps.sign.outputs.cert_sha256 }}
+        run: |
+          cat > "$RUNNER_TEMP/notes.md" <<EOF
+          ดาวน์โหลด **expense-tracker.apk** ด้านล่าง แล้วเปิดบนมือถือ Android เพื่อติดตั้ง
+          Build จาก commit $GITHUB_SHA
+
+          ตรวจไฟล์ได้ (ดูวิธีใน README):
+          - SHA-256 ของไฟล์ APK: \`$APK_SHA256\`
+          - SHA-256 ของใบรับรองที่เซ็น: \`$CERT_SHA256\`
+          EOF
+          gh release create "v$VERSION" expense-tracker.apk --target "$GITHUB_SHA" \
+            --title "บันทึกรายจ่าย $VERSION" --notes-file "$RUNNER_TEMP/notes.md" --latest

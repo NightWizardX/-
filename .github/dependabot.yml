@@ -1,0 +1,27 @@
+# Pull requests that update the libraries and the pinned GitHub Actions. CI builds and tests each one.
+version: 2
+updates:
+  - package-ecosystem: gradle
+    directory: /
+    schedule:
+      interval: monthly
+    # Only versions released at least a week ago: a hijacked release is usually found and pulled by then.
+    cooldown:
+      default-days: 7
+    groups:
+      libraries:
+        patterns: ["*"]
+        # The OCR library comes from JitPack, so its checksum in gradle/verification-metadata.xml has
+        # to be updated by hand (see README): keep it in a pull request of its own.
+        exclude-patterns: ["cz.adaptech.tesseract4android*"]
+        update-types: [minor, patch]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 7
+    groups:
+      actions:
+        patterns: ["*"]
