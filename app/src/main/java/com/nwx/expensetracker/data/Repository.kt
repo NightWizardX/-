@@ -2,8 +2,6 @@ package com.nwx.expensetracker.data
 
 import android.content.ContentValues
 import android.content.Context
-import android.database.sqlite.SQLiteDatabase
-import android.database.sqlite.SQLiteOpenHelper
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
@@ -15,64 +13,30 @@ import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.LocalTime
 
-private val DEFAULT_CATEGORIES = listOf(
-    Triple("อาหาร", "🍜", 0xFFFF7043),
-    Triple("เครื่องดื่ม", "☕", 0xFF8D6E63),
-    Triple("เดินทาง", "🚗", 0xFF42A5F5),
-    Triple("ช้อปปิ้ง", "🛍️", 0xFFEC407A),
-    Triple("บิล/ค่าน้ำไฟ", "💡", 0xFFFFCA28),
-    Triple("ที่พัก", "🏠", 0xFF7E57C2),
-    Triple("สุขภาพ", "💊", 0xFF66BB6A),
-    Triple("บันเทิง", "🎬", 0xFFAB47BC),
-    Triple("การศึกษา", "📚", 0xFF26A69A),
-    Triple("อื่นๆ", "📦", 0xFF78909C),
-)
-
-private class ExpenseDb(context: Context) : SQLiteOpenHelper(context, "expenses.db", null, 1) {
-    override fun onCreate(db: SQLiteDatabase) {
-        db.execSQL(
-            "CREATE TABLE categories (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, " +
-                "emoji TEXT NOT NULL, color INTEGER NOT NULL, hidden INTEGER NOT NULL DEFAULT 0, " +
-                "sort INTEGER NOT NULL DEFAULT 0)"
-        )
-        db.execSQL(
-            "CREATE TABLE expenses (id INTEGER PRIMARY KEY AUTOINCREMENT, amount INTEGER NOT NULL, " +
-                "category_id INTEGER NOT NULL, note TEXT NOT NULL DEFAULT '', time INTEGER NOT NULL)"
-        )
-        db.execSQL("CREATE INDEX idx_expenses_time ON expenses(time)")
-        DEFAULT_CATEGORIES.forEachIndexed { i, (name, emoji, color) ->
-            db.insert("categories", null, ContentValues().apply {
-                put("name", name)
-                put("emoji", emoji)
-                put("color", color.toInt())
-                put("sort", i)
-            })
-        }
-    }
-
-    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
-}
-
-class Repository private constructor(context: Context) {
-    private val helper = ExpenseDb(context.applicationContext)
-    private val prefs = context.applicationContext.getSharedPreferences("settings", Context.MODE_PRIVATE)
+/** [dbName]: null keeps the database in memory (tests). */
+class Repository internal constructor(context: Context, dbName: String? = "expenses.db") {
+    private val helper = ExpenseDb(context.applicationContext, dbName)
+    private val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
     private val _changes = MutableStateFlow(0)
 
     /** Bumped on every write so screens know to reload. */
     val changes: StateFlow<Int> = _changes
 
-    private fun changed() = _changes.update { it + 1 }
+    internal fun changed() = _changes.update { it + 1 }
+
+    /** Daily budget plans, bills and money coming in. */
+    val plans = PlanStore(this, helper)
 
     // ---------- categories ----------
 
     fun categories(): List<Category> =
         helper.readableDatabase.rawQuery(
-            "SELECT id, name, emoji, color, hidden FROM categories ORDER BY sort, id", null
+            "SELECT id, name, emoji, color, hidden, fixed FROM categories ORDER BY sort, id", null
         ).use { c ->
             buildList {
                 while (c.moveToNext()) {
-                    add(Category(c.getLong(0), c.getString(1), c.getString(2), c.getInt(3), c.getInt(4) != 0))
+                    add(Category(c.getLong(0), c.getString(1), c.getString(2), c.getInt(3), c.getInt(4) != 0, c.getInt(5) != 0))
                 }
             }
         }
@@ -84,6 +48,7 @@ class Repository private constructor(context: Context) {
             put("emoji", cat.emoji)
             put("color", cat.color)
             put("hidden", if (cat.hidden) 1 else 0)
+            put("fixed", if (cat.fixed) 1 else 0)
         }
         val id = if (cat.id == 0L) {
             val nextSort = db.rawQuery("SELECT COALESCE(MAX(sort), 0) + 1 FROM categories", null)
@@ -121,11 +86,21 @@ class Repository private constructor(context: Context) {
 
     private fun readExpenses(where: String, args: Array<String>?): List<Expense> =
         helper.readableDatabase.rawQuery(
-            "SELECT id, amount, category_id, note, time FROM expenses $where ORDER BY time DESC, id DESC", args
+            "SELECT id, amount, category_id, note, time, bill_id, excluded FROM expenses $where ORDER BY time DESC, id DESC", args
         ).use { c ->
             buildList {
                 while (c.moveToNext()) {
-                    add(Expense(c.getLong(0), c.getLong(1), c.getLong(2), c.getString(3), c.getLong(4)))
+                    add(
+                        Expense(
+                            id = c.getLong(0),
+                            amount = c.getLong(1),
+                            categoryId = c.getLong(2),
+                            note = c.getString(3),
+                            time = c.getLong(4),
+                            billId = if (c.isNull(5)) null else c.getLong(5),
+                            excluded = c.getInt(6) != 0,
+                        )
+                    )
                 }
             }
         }
@@ -164,12 +139,7 @@ class Repository private constructor(context: Context) {
 
     fun saveExpense(e: Expense): Long {
         val db = helper.writableDatabase
-        val values = ContentValues().apply {
-            put("amount", e.amount)
-            put("category_id", e.categoryId)
-            put("note", e.note)
-            put("time", e.time)
-        }
+        val values = e.toValues()
         val id = if (e.id == 0L) {
             db.insert("expenses", null, values)
         } else {
@@ -182,15 +152,24 @@ class Repository private constructor(context: Context) {
 
     /** Re-inserts a deleted expense with its original id (used by "undo"). */
     fun restoreExpense(e: Expense) {
-        helper.writableDatabase.insert("expenses", null, ContentValues().apply {
-            put("id", e.id)
-            put("amount", e.amount)
-            put("category_id", e.categoryId)
-            put("note", e.note)
-            put("time", e.time)
-        })
+        helper.writableDatabase.insert("expenses", null, e.toValues().apply { put("id", e.id) })
         changed()
     }
+
+    private fun Expense.toValues() = ContentValues().apply {
+        put("amount", amount)
+        put("category_id", categoryId)
+        put("note", note)
+        put("time", time)
+        if (billId != null) put("bill_id", billId) else putNull("bill_id")
+        put("excluded", if (excluded) 1 else 0)
+    }
+
+    /** Date of the oldest expense, or null when there are none. */
+    fun firstExpenseDate(): LocalDate? =
+        helper.readableDatabase.rawQuery("SELECT MIN(time) FROM expenses", null).use {
+            if (it.moveToFirst() && !it.isNull(0)) it.getLong(0).toLocalDateTime().toLocalDate() else null
+        }
 
     fun deleteExpense(id: Long) {
         helper.writableDatabase.delete("expenses", "id = ?", arrayOf(id.toString()))
@@ -200,9 +179,28 @@ class Repository private constructor(context: Context) {
     // ---------- settings ----------
 
     var monthlyBudget: Long
-        get() = prefs.getLong("monthly_budget", 0L)
+        get() = setting(SETTING_MONTHLY_BUDGET)?.toLongOrNull() ?: 0L
         set(value) {
-            prefs.edit().putLong("monthly_budget", value).apply()
+            setSetting(SETTING_MONTHLY_BUDGET, value.toString())
+            changed()
+        }
+
+    private fun setting(key: String): String? =
+        helper.readableDatabase.rawQuery("SELECT value FROM settings WHERE key = ?", arrayOf(key))
+            .use { if (it.moveToFirst()) it.getString(0) else null }
+
+    private fun setSetting(key: String, value: String) {
+        helper.writableDatabase.execSQL("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)", arrayOf(key, value))
+    }
+
+    /**
+     * The dashboard's plan card the user closed: [INVITE_DISMISSED] for the invitation to start a plan,
+     * otherwise the id of the finished plan whose result card was closed.
+     */
+    var planCardDismissed: Long
+        get() = prefs.getLong("plan_card_dismissed", 0L)
+        set(value) {
+            prefs.edit().putLong("plan_card_dismissed", value).apply()
             changed()
         }
 
@@ -235,10 +233,11 @@ class Repository private constructor(context: Context) {
 
     fun exportCsv(out: OutputStream): Int {
         val cats = categories().associateBy { it.id }
+        val bills = plans.allBills().associateBy { it.id }
         val all = allExpenses().reversed()
         out.bufferedWriter(Charsets.UTF_8).use { w ->
             w.write("\uFEFF") // BOM so Excel / Google Sheets read Thai correctly
-            w.write("date,time,amount,category,emoji,note\n")
+            w.write("date,time,amount,category,emoji,note,budget\n")
             for (e in all) {
                 val dt = e.time.toLocalDateTime()
                 val cat = cats[e.categoryId]
@@ -249,6 +248,11 @@ class Repository private constructor(context: Context) {
                     cat?.name ?: "",
                     cat?.emoji ?: "",
                     e.note,
+                    when {
+                        e.billId != null -> CSV_BILL_PREFIX + (bills[e.billId]?.name ?: "")
+                        e.excluded -> CSV_EXCLUDED
+                        else -> ""
+                    },
                 )
                 w.write(row.joinToString(",") { csvEscape(it) })
                 w.write("\n")
@@ -266,6 +270,8 @@ class Repository private constructor(context: Context) {
         val rows = parseCsv(text).filter { r -> r.any { it.isNotBlank() } }
         val db = helper.writableDatabase
         val catsByName = categories().associateBy { it.name }.toMutableMap()
+        // When an old, removed bill and a current one share a name, the current one wins (comes last).
+        val billsByName = plans.allBills().sortedBy { it.active }.associate { it.name to it.id }
         // Matching rows that were already in the database before this import and are not yet
         // accounted for by a row in the file. Two identical rows in the file (e.g. two coffees in
         // the same minute) must both be imported unless the database already has two.
@@ -284,6 +290,9 @@ class Repository private constructor(context: Context) {
                 val emoji = safeTake(unguardCsvCell(r.getOrNull(4).orEmpty()).trim(), MAX_EMOJI_LENGTH)
                     .ifEmpty { "📦" }
                 val note = safeTake(unguardCsvCell(r.getOrNull(5).orEmpty()), MAX_NOTE_LENGTH)
+                // Files from before version 2.0 have no budget column: ordinary spending.
+                val budget = unguardCsvCell(r.getOrNull(6).orEmpty()).trim()
+                val billId = if (budget.startsWith(CSV_BILL_PREFIX)) billsByName[budget.removePrefix(CSV_BILL_PREFIX).trim()] else null
                 val cat = catsByName.getOrPut(catName) {
                     val c = Category(
                         name = catName,
@@ -304,12 +313,18 @@ class Repository private constructor(context: Context) {
                     unclaimed[key] = left - 1
                     continue
                 }
-                db.insert("expenses", null, ContentValues().apply {
-                    put("amount", amount)
-                    put("category_id", cat.id)
-                    put("note", note)
-                    put("time", ms)
-                })
+                db.insert(
+                    "expenses",
+                    null,
+                    Expense(
+                        amount = amount,
+                        categoryId = cat.id,
+                        note = note,
+                        time = ms,
+                        billId = billId,
+                        excluded = budget == CSV_EXCLUDED,
+                    ).toValues(),
+                )
                 added++
             }
             db.setTransactionSuccessful()
@@ -323,6 +338,13 @@ class Repository private constructor(context: Context) {
     companion object {
         /** Exports hold ~60 bytes per expense, so this allows well over 100,000 rows. */
         private const val MAX_IMPORT_BYTES = 10_000_000
+
+        /** [planCardDismissed] value for "don't invite me to start a plan". */
+        const val INVITE_DISMISSED = -1L
+
+        /** Values of the CSV "budget" column; empty = ordinary spending. */
+        internal const val CSV_EXCLUDED = "ไม่นับในงบ"
+        internal const val CSV_BILL_PREFIX = "จ่ายบิล: "
 
         @Volatile
         private var instance: Repository? = null

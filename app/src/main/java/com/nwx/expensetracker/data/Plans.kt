@@ -1,0 +1,223 @@
+package com.nwx.expensetracker.data
+
+import java.time.DayOfWeek
+import java.time.LocalDate
+import java.time.temporal.ChronoUnit
+import java.time.temporal.TemporalAdjusters
+
+/** When money comes in. Each budget period ends the day before the next payday. */
+sealed interface Cycle {
+    /** On [day] of every month; in a shorter month, on its last day (so 31 = the end of every month). */
+    data class Monthly(val day: Int) : Cycle {
+        init {
+            require(day in 1..31) { "day of month $day" }
+        }
+    }
+
+    /** Every week on [day], e.g. weekly pocket money. */
+    data class Weekly(val day: DayOfWeek) : Cycle
+
+    /** The first payday after [date]. */
+    fun nextPayday(date: LocalDate): LocalDate = when (this) {
+        is Monthly -> {
+            val inMonth = date.withDayOfMonth(minOf(day, date.lengthOfMonth()))
+            if (inMonth.isAfter(date)) {
+                inMonth
+            } else {
+                val next = date.plusMonths(1)
+                next.withDayOfMonth(minOf(day, next.lengthOfMonth()))
+            }
+        }
+        is Weekly -> date.with(TemporalAdjusters.next(day))
+    }
+
+    /** Last day of a period that starts on [start]: the day before the next payday. */
+    fun periodEnd(start: LocalDate): LocalDate = nextPayday(start).minusDays(1)
+
+    fun encode(): String = when (this) {
+        is Monthly -> "M$day"
+        is Weekly -> "W${day.value}"
+    }
+
+    companion object {
+        fun decode(s: String): Cycle? {
+            val n = s.drop(1).toIntOrNull() ?: return null
+            return when (s.firstOrNull()) {
+                'M' -> if (n in 1..31) Monthly(n) else null
+                'W' -> if (n in 1..7) Weekly(DayOfWeek.of(n)) else null
+                else -> null
+            }
+        }
+    }
+}
+
+/** One budget period with its savings target. Amounts are in satang. */
+data class Plan(
+    val id: Long = 0,
+    val start: LocalDate,
+    val end: LocalDate,
+    val cycle: Cycle,
+    /** Money available on [start], savings not included. */
+    val startingMoney: Long,
+    /** To still have at the end of the period. */
+    val target: Long,
+    /** Emergency money that stays untouched (not counted as saved). */
+    val reserve: Long,
+    val mode: LeftoverMode,
+) {
+    val days: Int get() = ChronoUnit.DAYS.between(start, end).toInt() + 1
+
+    operator fun contains(date: LocalDate): Boolean = !date.isBefore(start) && !date.isAfter(end)
+
+    companion object {
+        /** Longest period allowed: a quarter. */
+        const val MAX_DAYS = 92
+    }
+}
+
+/** A bill paid every period, e.g. rent. [amount]: what it usually costs. [active]: offered for new plans. */
+data class Bill(val id: Long = 0, val name: String, val amount: Long, val active: Boolean = true) {
+    companion object {
+        const val MAX_NAME_LENGTH = 40
+        const val MAX_COUNT = 30
+    }
+}
+
+/** Money received during a period. The pay that starts a period is its starting money, not an income. */
+data class Income(val id: Long = 0, val amount: Long, val time: Long, val note: String = "")
+
+/** A bill in one plan: what the plan holds back for it, and what has been paid towards it. */
+data class BillStatus(val bill: Bill, val planned: Long, val paid: Long, val paidOn: LocalDate?) {
+    val isPaid: Boolean get() = paidOn != null
+}
+
+data class PlanStatus(
+    val plan: Plan,
+    val bills: List<BillStatus>,
+    val incomes: List<Income>,
+    /** Each day's budget from the first day through today, or through the last day once the period is over. */
+    val days: List<DayBudget>,
+    /** Today's budget; null when today is not in the period. */
+    val today: DayBudget?,
+    val finished: Boolean,
+    /** Starting money + income − bills − target − reserve: what the whole period may spend. */
+    val forSpending: Long,
+    /** Saved if nothing more is spent; for a finished period, what it saved. */
+    val saved: Long,
+)
+
+/** How saving one expense changes today's budget. */
+data class BudgetImpact(
+    val before: DayBudget,
+    val after: DayBudget,
+    /** Tomorrow's limit after the change; null on the period's last day. */
+    val tomorrowLimit: Long?,
+)
+
+/** The daily budget worked out from what is recorded; no Android code, so plain unit tests cover it. */
+object PlanMath {
+    fun Expense.date(): LocalDate = time.toLocalDateTime().toLocalDate()
+    fun Income.date(): LocalDate = time.toLocalDateTime().toLocalDate()
+
+    /** Spending per day that counts against the daily limit: not a payment of one of [billIds], not excluded. */
+    fun spending(expenses: List<Expense>, billIds: Set<Long>): Map<LocalDate, Long> =
+        expenses.filter { !it.excluded && (it.billId == null || it.billId !in billIds) }
+            .groupBy { it.date() }
+            .mapValues { (_, list) -> list.sumOf { it.amount } }
+
+    /**
+     * [bills]: the plan's bills with the amount it planned for each. [expenses] and [incomes] may
+     * include records outside the period; they are ignored.
+     */
+    fun status(
+        plan: Plan,
+        bills: List<Pair<Bill, Long>>,
+        expenses: List<Expense>,
+        incomes: List<Income>,
+        today: LocalDate,
+    ): PlanStatus {
+        val inPlan = expenses.filter { it.date() in plan }
+        val billIds = bills.map { it.first.id }.toSet()
+        // A bill counts as paid from the day of its first payment, for everything paid towards it.
+        val payments = inPlan.filter { it.billId != null && it.billId in billIds }.groupBy { it.billId }
+        val billStatus = bills.map { (bill, planned) ->
+            val paid = payments[bill.id].orEmpty()
+            BillStatus(bill, planned, paid.sumOf { it.amount }, paid.minOfOrNull { it.date() })
+        }
+        val spentByDay = spending(inPlan, billIds)
+        val planIncomes = incomes.filter { it.date() in plan }.sortedBy { it.time }
+        val incomeByDay = planIncomes.groupBy { it.date() }.mapValues { (_, list) -> list.sumOf { it.amount } }
+        val savings = SavingsPlan(
+            start = plan.start,
+            end = plan.end,
+            startingMoney = plan.startingMoney.coerceAtLeast(0),
+            savingsTarget = plan.target.coerceAtLeast(0),
+            reserve = plan.reserve.coerceAtLeast(0),
+            bills = billStatus.map { PlannedBill(it.bill.name, it.planned.coerceAtLeast(0), it.paidOn, it.paid) },
+            mode = plan.mode,
+        )
+        val days = if (today.isBefore(plan.start)) emptyList() else DailyBudget.history(savings, today, spentByDay, incomeByDay)
+        return PlanStatus(
+            plan = plan,
+            bills = billStatus,
+            incomes = planIncomes,
+            days = days,
+            today = if (today in plan) days.last() else null,
+            finished = today.isAfter(plan.end),
+            forSpending = forSpending(plan, billStatus.sumOf { if (it.isPaid) it.paid else it.planned }, incomeByDay.values.sum()),
+            saved = DailyBudget.saved(savings, spentByDay, incomeByDay),
+        )
+    }
+
+    fun forSpending(plan: Plan, bills: Long, income: Long): Long =
+        plan.startingMoney + income - bills - plan.target - plan.reserve
+
+    /** How replacing [before] with [after] (a new expense has no [before]; a deleted one no [after]) changes today. */
+    fun impact(
+        plan: Plan,
+        bills: List<Pair<Bill, Long>>,
+        expenses: List<Expense>,
+        incomes: List<Income>,
+        today: LocalDate,
+        before: Expense?,
+        after: Expense?,
+    ): BudgetImpact? {
+        if (today !in plan) return null
+        val changed = expenses.filter { before == null || it.id != before.id } + listOfNotNull(after)
+        val was = status(plan, bills, expenses, incomes, today).today ?: return null
+        val now = status(plan, bills, changed, incomes, today).today ?: return null
+        val tomorrow = today.plusDays(1)
+        val tomorrowLimit = if (tomorrow in plan) status(plan, bills, changed, incomes, tomorrow).today?.limit else null
+        return BudgetImpact(was, now, tomorrowLimit)
+    }
+
+    /**
+     * Average spent per day over the 30 days before [today], leaving out fixed costs, bill payments
+     * and excluded expenses. Null until there are two weeks of records to go by.
+     * [expenses]: at least those of the 30 days before [today]. [firstRecord]: date of the oldest expense.
+     */
+    fun usualDailySpending(
+        expenses: List<Expense>,
+        fixedCategories: Set<Long>,
+        firstRecord: LocalDate?,
+        today: LocalDate,
+    ): Long? {
+        if (firstRecord == null) return null
+        val days = ChronoUnit.DAYS.between(firstRecord, today).coerceAtMost(30).toInt()
+        if (days < 14) return null
+        val from = today.minusDays(days.toLong())
+        val total = expenses
+            .filter { e ->
+                val d = e.date()
+                !d.isBefore(from) && d.isBefore(today) && !e.excluded && e.billId == null && e.categoryId !in fixedCategories
+            }
+            .sumOf { it.amount }
+        return total / days
+    }
+
+    /** The largest target that still leaves [perDay] for every day, rounded down to 100 baht. */
+    fun targetFor(perDay: Long, plan: Plan, bills: Long, income: Long): Long {
+        val target = plan.startingMoney + income - bills - plan.reserve - perDay * plan.days
+        return (target / 10_000 * 10_000).coerceAtLeast(0)
+    }
+}

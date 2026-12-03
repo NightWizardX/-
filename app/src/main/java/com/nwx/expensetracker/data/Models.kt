@@ -7,6 +7,10 @@ data class Expense(
     val categoryId: Long,
     val note: String,
     val time: Long,
+    /** The bill this pays (rent, phone…): it comes out of the bill's money, not the daily limit. */
+    val billId: Long? = null,
+    /** Left out of the daily budget, e.g. paying off a credit card whose purchases were recorded already. */
+    val excluded: Boolean = false,
 )
 
 data class Category(
@@ -15,6 +19,8 @@ data class Category(
     val emoji: String,
     val color: Int,
     val hidden: Boolean = false,
+    /** A fixed cost such as rent: not part of "what you usually spend per day". */
+    val fixed: Boolean = false,
 )
 
 val CATEGORY_COLORS: List<Int> = listOf(
