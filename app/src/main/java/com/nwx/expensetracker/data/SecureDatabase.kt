@@ -122,7 +122,10 @@ internal object SecureDatabase {
     private fun encrypt(plain: File, temp: File, password: ByteArray) {
         val version: Int
         val counts: Map<String, Long>
-        CipherDatabase.openDatabase(plain.path, ByteArray(0), null, CipherDatabase.OPEN_READWRITE, null, null).use { db ->
+        // CREATE_IF_NECESSARY although [plain] exists: SQLite opens an attached database with the
+        // main one's flags, and without it the ATTACH below can't create [temp] ("unable to open").
+        val flags = CipherDatabase.OPEN_READWRITE or CipherDatabase.CREATE_IF_NECESSARY
+        CipherDatabase.openDatabase(plain.path, ByteArray(0), null, flags, null, null).use { db ->
             // Moves everything in a write-ahead log into the file, so nothing is left in sidecar
             // files once it's closed. Also the journal mode of the copy attached below.
             db.query("PRAGMA journal_mode = DELETE").use { c ->
