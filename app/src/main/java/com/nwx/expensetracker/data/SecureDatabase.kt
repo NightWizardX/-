@@ -45,6 +45,11 @@ internal object SecureDatabase {
     var encrypted = true
         private set
 
+    /** Why encrypting failed this time, for the device tests to report. Holds no data, only the error. */
+    @Volatile
+    internal var encryptFailure: Exception? = null
+        private set
+
     private val libraryLoaded by lazy { System.loadLibrary("sqlcipher") }
 
     /** Slow the first time (encrypting an old database): call it off the main thread. */
@@ -77,10 +82,12 @@ internal object SecureDatabase {
                 Log.w("SecureDatabase", "Couldn't encrypt the database yet: ${e.javaClass.simpleName}")
                 deleteWithSidecars(context.getDatabasePath(ENCRYPTING))
                 encrypted = false
+                encryptFailure = e
                 return openWith(context, ByteArray(0)) // an empty key opens an unencrypted file
             }
         }
         encrypted = true
+        encryptFailure = null
         return openWith(context, password)
     }
 

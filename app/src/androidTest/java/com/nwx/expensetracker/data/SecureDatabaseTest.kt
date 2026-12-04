@@ -36,6 +36,15 @@ class SecureDatabaseTest {
     private fun expense(note: String = secret) =
         Expense(amount = 4_500, categoryId = 1, note = note, time = 1_764_045_000_000)
 
+    /** Fails with the reason encrypting failed, which otherwise only the device's log would show. */
+    private fun assertEncrypted() {
+        if (SecureDatabase.encrypted) return
+        val failure = SecureDatabase.encryptFailure
+        val causes = generateSequence<Throwable>(failure) { it.cause }.joinToString(" <- ") { "${it.javaClass.name}: ${it.message}" }
+        val where = failure?.stackTrace?.take(8)?.joinToString(" < ") ?: "-"
+        throw AssertionError("encrypting the old database failed: $causes at $where", failure)
+    }
+
     /** Reads [file] with Android's own SQLite, as sqlite3 on a computer would. */
     private fun readWithPlainSqlite(file: File): Long =
         // A handler that does nothing: the default one deletes a file it can't read.
@@ -48,7 +57,7 @@ class SecureDatabaseTest {
         Repository.open(context).saveExpense(expense())
         Repository.close()
 
-        assertTrue(SecureDatabase.encrypted)
+        assertEncrypted()
         assertFalse("the file starts like a plain database", dbFile.isPlainSqlite())
         assertFalse("the note can be read in the file", dbFile.readBytes().containsBytes(secret.toByteArray()))
         try {
@@ -118,10 +127,10 @@ class SecureDatabaseTest {
     @Test
     fun anOldUnencryptedDatabaseIsEncryptedWithEverythingInIt() {
         createVersion1Database()
-        assertTrue(dbFile.isPlainSqlite())
+        assertTrue("the version 1 database isn't a plain SQLite file", dbFile.isPlainSqlite())
 
         val repo = Repository.open(context)
-        assertTrue(SecureDatabase.encrypted)
+        assertEncrypted()
         assertEquals(listOf(1L, 5L, 6L, 11L), repo.categories().map { it.id }.sorted())
         assertEquals(version1Expenses, repo.allExpenses().sortedBy { it.id })
         // The upgrade to the current schema ran on the encrypted copy...
@@ -130,8 +139,8 @@ class SecureDatabaseTest {
         assertEquals(13L, repo.saveExpense(expense()))
         Repository.close()
 
-        assertFalse(dbFile.isPlainSqlite())
-        assertFalse(dbFile.readBytes().containsBytes("อาหารแมว".toByteArray()))
+        assertFalse("the moved database is still plain", dbFile.isPlainSqlite())
+        assertFalse("a note can be read in the moved database", dbFile.readBytes().containsBytes("อาหารแมว".toByteArray()))
         assertFalse("the encrypted copy is still there", context.getDatabasePath("expenses-encrypting.db").exists())
         for (suffix in listOf("-journal", "-wal")) {
             val leftover = File(dbFile.path + suffix)
@@ -165,14 +174,14 @@ class SecureDatabaseTest {
             seed.close()
             context.deleteDatabase(seedName)
         }
-        assertTrue(dbFile.isPlainSqlite())
+        assertTrue("the copied database isn't a plain SQLite file", dbFile.isPlainSqlite())
 
         val repo = Repository.open(context)
-        assertTrue(SecureDatabase.encrypted)
+        assertEncrypted()
         assertEquals("บันทึกล่าสุด ยังอยู่ใน WAL", repo.allExpenses().single().note)
         assertEquals(1_200_000L, repo.monthlyBudget)
         Repository.close()
-        assertFalse(dbFile.isPlainSqlite())
+        assertFalse("the moved database is still plain", dbFile.isPlainSqlite())
         assertFalse("the old write-ahead log is still there", File(dbFile.path + "-wal").exists())
     }
 
@@ -185,7 +194,7 @@ class SecureDatabaseTest {
         File(blocker, "in-the-way").writeText("x")
 
         var repo = Repository.open(context)
-        assertFalse(SecureDatabase.encrypted)
+        assertFalse("encrypted although the copy was blocked", SecureDatabase.encrypted)
         assertEquals(version1Expenses, repo.allExpenses().sortedBy { it.id })
         repo.saveExpense(expense("บันทึกตอนยังไม่เข้ารหัส"))
         Repository.close()
@@ -193,10 +202,10 @@ class SecureDatabaseTest {
 
         blocker.deleteRecursively()
         repo = Repository.open(context)
-        assertTrue(SecureDatabase.encrypted)
+        assertEncrypted()
         assertEquals(4, repo.allExpenses().size)
         Repository.close()
-        assertFalse(dbFile.isPlainSqlite())
+        assertFalse("the moved database is still plain", dbFile.isPlainSqlite())
     }
 
     @Test

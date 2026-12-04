@@ -78,11 +78,22 @@ jobs:
       - name: Run the device tests on an Android 14 emulator
         run: gradle api34DebugAndroidTest -Pandroid.testoptions.manageddevices.emulator.gpu=swiftshader_indirect --stacktrace
 
+      # SQLite's own error messages and the app's warnings from the emulator, in this log, where
+      # they can be read without downloading the report.
+      - name: Device log of the failed tests
+        if: failure()
+        run: |
+          find app/build/outputs/androidTest-results -type f -name '*logcat*' \
+            -exec grep -hE 'SecureDatabase|SQLiteLog|SQLiteConnection|SQLiteDatabase|sqlcipher|AndroidRuntime|TestRunner' {} + \
+            | tail -n 300 || true
+
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: failure()
         with:
           name: device-test-report
-          path: app/build/reports/androidTests/
+          path: |
+            app/build/reports/androidTests/
+            app/build/outputs/androidTest-results/
 
   release:
     # Nothing is published unless the database code also passed on Android itself.
