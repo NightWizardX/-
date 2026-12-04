@@ -13,9 +13,8 @@ import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.LocalTime
 
-/** [dbName]: null keeps the database in memory (tests). */
-class Repository internal constructor(context: Context, dbName: String? = "expenses.db") {
-    private val helper = ExpenseDb(context.applicationContext, dbName)
+/** Everything the app stores. The database comes from [SecureDatabase] (in the tests, an unencrypted one). */
+class Repository internal constructor(context: Context, private val helper: ExpenseDb) {
     private val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
     private val _changes = MutableStateFlow(0)
@@ -54,7 +53,7 @@ class Repository internal constructor(context: Context, dbName: String? = "expen
             val nextSort = db.rawQuery("SELECT COALESCE(MAX(sort), 0) + 1 FROM categories", null)
                 .use { if (it.moveToFirst()) it.getInt(0) else 0 }
             values.put("sort", nextSort)
-            db.insert("categories", null, values)
+            db.insert("categories", values)
         } else {
             db.update("categories", values, "id = ?", arrayOf(cat.id.toString()))
             cat.id
@@ -141,7 +140,7 @@ class Repository internal constructor(context: Context, dbName: String? = "expen
         val db = helper.writableDatabase
         val values = e.toValues()
         val id = if (e.id == 0L) {
-            db.insert("expenses", null, values)
+            db.insert("expenses", values)
         } else {
             db.update("expenses", values, "id = ?", arrayOf(e.id.toString()))
             e.id
@@ -152,7 +151,7 @@ class Repository internal constructor(context: Context, dbName: String? = "expen
 
     /** Re-inserts a deleted expense with its original id (used by "undo"). */
     fun restoreExpense(e: Expense) {
-        helper.writableDatabase.insert("expenses", null, e.toValues().apply { put("id", e.id) })
+        helper.writableDatabase.insert("expenses", e.toValues().apply { put("id", e.id) })
         changed()
     }
 
@@ -315,7 +314,6 @@ class Repository internal constructor(context: Context, dbName: String? = "expen
                 }
                 db.insert(
                     "expenses",
-                    null,
                     Expense(
                         amount = amount,
                         categoryId = cat.id,
@@ -335,7 +333,55 @@ class Repository internal constructor(context: Context, dbName: String? = "expen
         return added
     }
 
+    // ---------- encrypted backup ----------
+
+    /**
+     * Writes everything in the database to [out] as a backup file sealed with [password], and returns
+     * the number of expenses in it. Slow (the password is stretched): call it off the main thread.
+     */
+    fun exportBackup(out: OutputStream, password: CharArray, iterations: Int = BackupCrypto.ITERATIONS): Int {
+        val db = helper.writableDatabase
+        val content: ByteArray
+        val count: Int
+        db.beginTransaction() // one consistent copy, even if something is saved meanwhile
+        try {
+            content = Backup.dump(db)
+            count = db.query("SELECT COUNT(*) FROM expenses").use { if (it.moveToFirst()) it.getInt(0) else 0 }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        out.write(BackupCrypto.seal(content, password, iterations))
+        out.flush()
+        return count
+    }
+
+    /**
+     * Opens and checks a backup file without changing anything; [restoreBackup] puts it in place.
+     * Throws BackupCrypto.NotABackupException, NewerFormatException or WrongPasswordException, or
+     * [BackupContentException]. Slow: call it off the main thread.
+     */
+    fun readBackup(input: InputStream, password: CharArray): Backup {
+        val file = try {
+            input.readLimited(MAX_BACKUP_BYTES)
+        } catch (e: java.io.IOException) {
+            throw BackupCrypto.NotABackupException()
+        }
+        return Backup.parse(BackupCrypto.open(file, password))
+    }
+
+    /** Replaces everything in the database with [backup]. If anything fails, nothing changes. */
+    fun restoreBackup(backup: Backup) {
+        Backup.replaceAll(helper.writableDatabase, backup)
+        // These point at records of the replaced data.
+        prefs.edit().remove("plan_card_dismissed").remove("last_category").apply()
+        changed()
+    }
+
     companion object {
+        /** Backup files are gzipped, so this holds far more than anyone records. */
+        private const val MAX_BACKUP_BYTES = 64 * 1024 * 1024
+
         /** Exports hold ~60 bytes per expense, so this allows well over 100,000 rows. */
         private const val MAX_IMPORT_BYTES = 10_000_000
 
@@ -349,10 +395,38 @@ class Repository internal constructor(context: Context, dbName: String? = "expen
         @Volatile
         private var instance: Repository? = null
 
-        fun get(context: Context): Repository =
-            instance ?: synchronized(this) {
-                instance ?: Repository(context).also { instance = it }
-            }
+        /**
+         * The open repository. MainActivity opens it ([open]) before it shows any screen, so the
+         * screens can take it for granted.
+         */
+        @Suppress("UNUSED_PARAMETER")
+        fun get(context: Context): Repository = checkNotNull(instance) { "The database is not open yet" }
+
+        /**
+         * Opens the encrypted database, first encrypting the database of an app version before 2.0.
+         * Slow the first time: call it off the main thread. Throws [SecureDatabase.OpenException]
+         * when the data can't be opened.
+         */
+        fun open(context: Context): Repository = synchronized(this) {
+            instance ?: Repository(context.applicationContext, SecureDatabase.open(context.applicationContext))
+                .also { instance = it }
+        }
+
+        /** Closes the database, so its files can be deleted or replaced. [open] opens it again. */
+        internal fun close() = synchronized(this) {
+            instance?.helper?.close()
+            instance = null
+        }
+
+        /**
+         * "Delete all data": closes the database and deletes it, its key and the app's settings.
+         * The next [open] starts an empty database with a new key.
+         */
+        fun deleteEverything(context: Context) = synchronized(this) {
+            close()
+            SecureDatabase.deleteEverything(context.applicationContext)
+            context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit().clear().commit()
+        }
     }
 }
 

@@ -1,5 +1,8 @@
 package com.nwx.expensetracker.ui
 
+import android.content.Context
+import android.net.Uri
+import android.provider.DocumentsContract
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -24,6 +27,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -32,8 +36,11 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
@@ -45,6 +52,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -56,55 +64,109 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import com.nwx.expensetracker.AppScope
+import com.nwx.expensetracker.data.Backup
+import com.nwx.expensetracker.data.BackupContentException
+import com.nwx.expensetracker.data.BackupCrypto
 import com.nwx.expensetracker.data.CATEGORY_COLORS
 import com.nwx.expensetracker.data.Category
 import com.nwx.expensetracker.data.MAX_CATEGORY_NAME_LENGTH
 import com.nwx.expensetracker.data.MAX_EMOJI_LENGTH
 import com.nwx.expensetracker.data.Money
 import com.nwx.expensetracker.data.Repository
+import com.nwx.expensetracker.data.TIME_FORMAT
+import com.nwx.expensetracker.data.ThaiDate
 import com.nwx.expensetracker.data.safeTake
+import com.nwx.expensetracker.security.AppLock
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.FileNotFoundException
+import java.io.IOException
 import java.time.LocalDate
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SettingsScreen(onBack: () -> Unit, onCategories: () -> Unit, onPlan: () -> Unit) {
+fun SettingsScreen(
+    onBack: () -> Unit,
+    onCategories: () -> Unit,
+    onPlan: () -> Unit,
+    onSecurity: () -> Unit,
+    onDeleteEverything: () -> Unit,
+) {
     val context = LocalContext.current
+    val app = context.applicationContext
     val repo = remember { Repository.get(context) }
+    val lock = remember { AppLock.get(context) }
+    val lockVersion by lock.changes.collectAsState()
+    val lockEnabled = remember(lockVersion) { lock.enabled }
+    val reauth = rememberReauth(lock)
     val scope = rememberCoroutineScope()
     var budgetText by remember { mutableStateOf(repo.monthlyBudget.takeIf { it > 0 }?.let { Money.input(it) } ?: "") }
 
+    // Saved, not just remembered: the app may lock, or Android may close it, while a file picker is open.
+    /** A new, still empty backup file, waiting for its password. */
+    var backupTarget by rememberSaveable { mutableStateOf<String?>(null) }
+
+    /** A backup file to restore, waiting for its password. */
+    var restoreSource by rememberSaveable { mutableStateOf<String?>(null) }
+    var passwordError by remember { mutableStateOf<String?>(null) }
+
+    /** A backup that opened and checked out, waiting for "replace my data?". */
+    var opened by remember { mutableStateOf<Backup?>(null) }
+
+    /** What is being done right now (the password is being stretched, a file written...). */
+    var working by remember { mutableStateOf<String?>(null) }
+    var confirmCsv by remember { mutableStateOf(false) }
+    var confirmDelete by remember { mutableStateOf(false) }
+
+    // The file work runs in AppScope: locking the app or leaving it must not stop it halfway.
+    fun toast(message: String) = Toast.makeText(app, message, Toast.LENGTH_LONG).show()
+
     val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
-        scope.launch {
+        AppScope.launch {
             val msg = withContext(Dispatchers.IO) {
                 runCatching {
                     // "wt" truncates: overwriting a longer file must not leave its old tail behind.
-                    context.contentResolver.openOutputStream(uri, "wt")?.use { repo.exportCsv(it) } ?: 0
+                    app.contentResolver.openOutputStream(uri, "wt")?.use { repo.exportCsv(it) } ?: 0
                 }.fold({ "ส่งออก $it รายการเรียบร้อย" }, { "ส่งออกไม่สำเร็จ: ${it.message}" })
             }
-            Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+            toast(msg)
         }
     }
     val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
-        scope.launch {
+        AppScope.launch {
             val msg = withContext(Dispatchers.IO) {
                 runCatching {
-                    context.contentResolver.openInputStream(uri)?.use { repo.importCsv(it) } ?: 0
+                    app.contentResolver.openInputStream(uri)?.use { repo.importCsv(it) } ?: 0
                 }.fold({ "นำเข้า $it รายการใหม่เรียบร้อย" }, { "นำเข้าไม่สำเร็จ: ${it.message}" })
             }
-            Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+            toast(msg)
+        }
+    }
+    val backupLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
+        if (uri != null) backupTarget = uri.toString()
+    }
+    val restoreLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            passwordError = null
+            restoreSource = uri.toString()
         }
     }
 
@@ -170,13 +232,40 @@ fun SettingsScreen(onBack: () -> Unit, onCategories: () -> Unit, onPlan: () -> U
             }
 
             SettingsCard(
-                "สำรองข้อมูล",
-                "ข้อมูลเก็บไว้ในเครื่องเท่านั้น แนะนำให้ส่งออกไฟล์ CSV เก็บไว้ (เช่นใน Google Drive) เป็นระยะ " +
-                    "ไฟล์นี้เปิดด้วย Excel / Google Sheets ได้ และนำเข้ากลับมาได้ (รายการซ้ำจะถูกข้าม)",
+                "ล็อกแอปและความปลอดภัย",
+                if (lockEnabled) "ล็อกแอปเปิดอยู่" else "ล็อกแอปยังปิดอยู่ ตั้ง PIN และลายนิ้วมือ หรือห้ามจับภาพหน้าจอได้ที่นี่",
+            ) {
+                OutlinedButton(onClick = onSecurity, modifier = Modifier.fillMaxWidth()) { Text("ตั้งค่าความปลอดภัย") }
+            }
+
+            SettingsCard(
+                "ไฟล์สำรองแบบเข้ารหัส",
+                "ข้อมูลอยู่ในเครื่องนี้เท่านั้น และไม่ถูกสำรองขึ้นคลาวด์อัตโนมัติ สร้างไฟล์สำรองเก็บไว้เป็นระยะ " +
+                    "(เช่นใน Google Drive) ไฟล์มีทุกอย่าง ทั้งรายจ่าย แผน บิล เงินเข้า หมวดหมู่ และเข้ารหัสด้วยรหัสผ่านที่คุณตั้ง " +
+                    "ใช้ย้ายไปเครื่องใหม่หรือกู้ข้อมูลได้",
             ) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(
-                        onClick = { exportLauncher.launch("expenses-${LocalDate.now()}.csv") },
+                        onClick = {
+                            reauth("ใส่ PIN ก่อนสร้างไฟล์สำรอง") { backupLauncher.launch("expenses-${LocalDate.now()}.$BACKUP_EXTENSION") }
+                        },
+                        modifier = Modifier.weight(1f),
+                    ) { Text("สร้างไฟล์สำรอง") }
+                    OutlinedButton(
+                        onClick = { restoreLauncher.launch(arrayOf("*/*")) },
+                        modifier = Modifier.weight(1f),
+                    ) { Text("กู้จากไฟล์สำรอง") }
+                }
+            }
+
+            SettingsCard(
+                "ส่งออกเป็น CSV",
+                "สำหรับเปิดใน Excel / Google Sheets มีเฉพาะรายจ่าย และไม่เข้ารหัส ใครได้ไฟล์ไปก็อ่านได้ " +
+                    "นำเข้ากลับมาได้ (รายการซ้ำจะถูกข้าม)",
+            ) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = { reauth("ใส่ PIN ก่อนส่งออก") { confirmCsv = true } },
                         modifier = Modifier.weight(1f),
                     ) { Text("ส่งออก CSV") }
                     OutlinedButton(
@@ -185,12 +274,281 @@ fun SettingsScreen(onBack: () -> Unit, onCategories: () -> Unit, onPlan: () -> U
                     ) { Text("นำเข้า CSV") }
                 }
             }
+
+            SettingsCard(
+                "ลบข้อมูลทั้งหมด",
+                "ลบทุกอย่างของแอปนี้ออกจากเครื่อง รวมถึงกุญแจเข้ารหัส เช่น ก่อนขายหรือส่งต่อเครื่อง",
+            ) {
+                OutlinedButton(
+                    onClick = { reauth("ใส่ PIN ก่อนลบข้อมูล") { confirmDelete = true } },
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.error),
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("ลบข้อมูลทั้งหมด") }
+            }
+        }
+    }
+
+    // Only one dialog at a time; while work is under way, only the progress.
+    val busy = working
+    when {
+        busy != null -> WorkingDialog(busy)
+
+        backupTarget != null -> {
+            val target = Uri.parse(backupTarget)
+            BackupPasswordDialog(
+                creating = true,
+                error = null,
+                onConfirm = { password ->
+                    working = "กำลังสร้างไฟล์สำรอง…"
+                    AppScope.launch {
+                        val result = withContext(Dispatchers.IO) {
+                            runCatching {
+                                app.contentResolver.openOutputStream(target, "wt")?.use { repo.exportBackup(it, password) }
+                                    ?: throw IOException("can't write the file")
+                            }.onFailure { deleteDocument(app, target) } // a half-written file would only fail to open later
+                        }
+                        password.fill('\u0000')
+                        working = null
+                        backupTarget = null
+                        toast(
+                            result.fold(
+                                { "สร้างไฟล์สำรองแล้ว (รายจ่าย $it รายการ) จำรหัสผ่านไว้ให้ดี ลืมแล้วเปิดไฟล์ไม่ได้" },
+                                { "สร้างไฟล์สำรองไม่สำเร็จ" },
+                            )
+                        )
+                    }
+                },
+                onDismiss = {
+                    backupTarget = null
+                    // The picker has already made the file; it would stay empty.
+                    AppScope.launch(Dispatchers.IO) { deleteDocument(app, target) }
+                },
+            )
+        }
+
+        restoreSource != null -> {
+            val source = Uri.parse(restoreSource)
+            BackupPasswordDialog(
+                creating = false,
+                error = passwordError,
+                onConfirm = { password ->
+                    working = "กำลังเปิดไฟล์สำรอง…"
+                    passwordError = null
+                    AppScope.launch {
+                        val result = withContext(Dispatchers.IO) {
+                            runCatching {
+                                app.contentResolver.openInputStream(source)?.use { repo.readBackup(it, password) }
+                                    ?: throw FileNotFoundException()
+                            }
+                        }
+                        password.fill('\u0000')
+                        working = null
+                        result.fold(
+                            {
+                                restoreSource = null
+                                opened = it
+                            },
+                            { e ->
+                                if (e is BackupCrypto.WrongPasswordException) {
+                                    passwordError = "รหัสผ่านไม่ถูกต้อง หรือไฟล์ถูกแก้ไขหลังสร้าง"
+                                } else {
+                                    restoreSource = null
+                                    toast(restoreProblem(e))
+                                }
+                            },
+                        )
+                    }
+                },
+                onDismiss = {
+                    restoreSource = null
+                    passwordError = null
+                },
+            )
+        }
+
+        opened != null -> {
+            val backup = opened!!
+            AlertDialog(
+                onDismissRequest = { opened = null },
+                title = { Text("แทนที่ข้อมูลในเครื่องด้วยไฟล์สำรอง?") },
+                text = {
+                    Text(
+                        buildString {
+                            backup.created?.let {
+                                append("ไฟล์นี้สร้างเมื่อ ${ThaiDate.long(it.toLocalDate())} เวลา ${it.format(TIME_FORMAT)} น.\n")
+                            }
+                            append("มีรายจ่าย ${backup.expenseCount} รายการ และแผนเก็บเงิน ${backup.planCount} แผน\n\n")
+                            append(
+                                "ข้อมูลทุกอย่างที่อยู่ในเครื่องตอนนี้จะถูกแทนที่ด้วยข้อมูลในไฟล์ " +
+                                    "สิ่งที่บันทึกหลังวันที่สร้างไฟล์จะหายไป"
+                            )
+                        }
+                    )
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        working = "กำลังกู้ข้อมูล…"
+                        AppScope.launch {
+                            val result = withContext(Dispatchers.IO) { runCatching { repo.restoreBackup(backup) } }
+                            working = null
+                            opened = null
+                            toast(result.fold({ "กู้ข้อมูลจากไฟล์สำรองแล้ว" }, { "กู้ข้อมูลไม่สำเร็จ ข้อมูลเดิมยังอยู่ครบ" }))
+                        }
+                    }) { Text("แทนที่ข้อมูล", color = MaterialTheme.colorScheme.error) }
+                },
+                dismissButton = { TextButton(onClick = { opened = null }) { Text("ยกเลิก") } },
+            )
+        }
+
+        confirmCsv -> AlertDialog(
+            onDismissRequest = { confirmCsv = false },
+            title = { Text("ส่งออกเป็น CSV?") },
+            text = {
+                Text(
+                    "ไฟล์ CSV ไม่เข้ารหัส ใครได้ไฟล์ไปก็อ่านรายจ่าย ยอดเงิน และบันทึกช่วยจำได้ทั้งหมด\n\n" +
+                        "ถ้าต้องการเก็บไว้สำรอง ใช้ \"สร้างไฟล์สำรอง\" ซึ่งเข้ารหัสด้วยรหัสผ่านแทน"
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmCsv = false
+                    exportLauncher.launch("expenses-${LocalDate.now()}.csv")
+                }) { Text("ส่งออก CSV") }
+            },
+            dismissButton = { TextButton(onClick = { confirmCsv = false }) { Text("ยกเลิก") } },
+        )
+
+        confirmDelete -> DeleteEverythingDialog(
+            onConfirm = {
+                confirmDelete = false
+                onDeleteEverything()
+            },
+            onDismiss = { confirmDelete = false },
+        )
+    }
+}
+
+/** File name extension of encrypted backups. */
+private const val BACKUP_EXTENSION = "etbackup"
+
+private fun deleteDocument(context: Context, uri: Uri) {
+    runCatching { DocumentsContract.deleteDocument(context.contentResolver, uri) }
+}
+
+/** What to tell the user when a backup file can't be restored (other than a wrong password). */
+private fun restoreProblem(e: Throwable): String = when {
+    e is BackupCrypto.NotABackupException -> "ไฟล์นี้ไม่ใช่ไฟล์สำรองของแอปนี้"
+    e is BackupCrypto.NewerFormatException || (e is BackupContentException && e.newer) ->
+        "ไฟล์นี้มาจากแอปเวอร์ชันใหม่กว่า อัปเดตแอปก่อนแล้วลองอีกครั้ง"
+    e is BackupContentException -> "ข้อมูลในไฟล์สำรองไม่ถูกต้อง จึงไม่ได้กู้ ข้อมูลเดิมยังอยู่ครบ"
+    else -> "อ่านไฟล์ไม่ได้"
+}
+
+/**
+ * The password of a backup file: set (twice) for a new one, or typed to open one. The password goes
+ * out as a CharArray that the caller wipes once it is used.
+ */
+@Composable
+private fun BackupPasswordDialog(creating: Boolean, error: String?, onConfirm: (CharArray) -> Unit, onDismiss: () -> Unit) {
+    var password by remember { mutableStateOf("") }
+    var again by remember { mutableStateOf("") }
+    var visible by remember { mutableStateOf(false) }
+    val tooShort = password.length < BackupCrypto.MIN_PASSWORD_LENGTH
+    val mismatch = again.isNotEmpty() && again != password
+    val canConfirm = if (creating) !tooShort && again == password else password.isNotEmpty()
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        // A tap beside a new backup's dialog would throw away the file just made.
+        properties = DialogProperties(dismissOnClickOutside = !creating),
+        title = { Text(if (creating) "ตั้งรหัสผ่านไฟล์สำรอง" else "ใส่รหัสผ่านไฟล์สำรอง") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (creating) {
+                    Text(
+                        "ใช้เปิดไฟล์นี้ตอนกู้ข้อมูล อย่างน้อย ${BackupCrypto.MIN_PASSWORD_LENGTH} ตัวอักษร " +
+                            "ไม่ต้องตรงกับ PIN ถ้าลืมรหัสผ่าน จะไม่มีใครเปิดไฟล์นี้ได้ รวมถึงผู้พัฒนาแอป",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                PasswordField(
+                    value = password,
+                    onChange = { password = it },
+                    label = "รหัสผ่าน",
+                    visible = visible,
+                    error = error ?: if (creating && password.isNotEmpty() && tooShort) {
+                        "ยังสั้นไป (${password.length}/${BackupCrypto.MIN_PASSWORD_LENGTH})"
+                    } else {
+                        null
+                    },
+                )
+                if (creating) {
+                    PasswordField(
+                        value = again,
+                        onChange = { again = it },
+                        label = "ใส่รหัสผ่านอีกครั้ง",
+                        visible = visible,
+                        error = if (mismatch) "รหัสผ่านสองช่องไม่ตรงกัน" else null,
+                    )
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.toggleable(value = visible, role = Role.Checkbox, onValueChange = { visible = it }),
+                ) {
+                    Checkbox(checked = visible, onCheckedChange = null)
+                    Spacer(Modifier.width(8.dp))
+                    Text("แสดงรหัสผ่าน")
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(enabled = canConfirm, onClick = {
+                val chars = password.toCharArray()
+                password = ""
+                again = ""
+                onConfirm(chars)
+            }) { Text(if (creating) "สร้างไฟล์" else "เปิดไฟล์") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("ยกเลิก") } },
+    )
+}
+
+@Composable
+private fun PasswordField(value: String, onChange: (String) -> Unit, label: String, visible: Boolean, error: String?) {
+    OutlinedTextField(
+        value = value,
+        onValueChange = { if (it.length <= MAX_PASSWORD_LENGTH) onChange(it) },
+        label = { Text(label) },
+        singleLine = true,
+        isError = error != null,
+        supportingText = error?.let { { Text(it) } },
+        visualTransformation = if (visible) VisualTransformation.None else PasswordVisualTransformation(),
+        // A password keyboard: no suggestions, nothing learned from what is typed.
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
+        modifier = Modifier.fillMaxWidth(),
+    )
+}
+
+private const val MAX_PASSWORD_LENGTH = 128
+
+/** Stretching the password takes a moment; nothing else may be touched meanwhile. */
+@Composable
+private fun WorkingDialog(message: String) {
+    Dialog(onDismissRequest = {}, properties = DialogProperties(dismissOnBackPress = false, dismissOnClickOutside = false)) {
+        Surface(shape = MaterialTheme.shapes.extraLarge, color = MaterialTheme.colorScheme.surfaceContainerHigh) {
+            Row(Modifier.padding(24.dp), verticalAlignment = Alignment.CenterVertically) {
+                CircularProgressIndicator(Modifier.size(32.dp))
+                Spacer(Modifier.width(16.dp))
+                Text(message)
+            }
         }
     }
 }
 
 @Composable
-private fun SettingsCard(title: String, subtitle: String, content: @Composable () -> Unit) {
+internal fun SettingsCard(title: String, subtitle: String, content: @Composable () -> Unit) {
     Card(
         modifier = Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),

@@ -23,8 +23,7 @@ android {
         targetSdk = 35
         versionCode = buildNumber
         versionName = "1.0.$buildNumber"
-        // Phones are ARM; leaving out x86 builds of the OCR library keeps the APK smaller.
-        ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
     signingConfigs {
@@ -41,7 +40,15 @@ android {
     }
 
     buildTypes {
+        debug {
+            // Installs beside the real app: a debug build, and the device tests that delete data,
+            // never touch the data of the app people use.
+            applicationIdSuffix = ".debug"
+        }
         release {
+            // Phones are ARM; leaving out the x86 builds of the native libraries (OCR, SQLCipher)
+            // keeps the APK smaller. Debug builds keep them for the emulator of the device tests.
+            ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
@@ -58,6 +65,20 @@ android {
     }
     buildFeatures {
         compose = true
+    }
+
+    // The device tests (src/androidTest: SQLCipher, the Keystore, encrypting an old database) run
+    // on this emulator, which Gradle downloads and starts itself: gradle api34DebugAndroidTest
+    testOptions {
+        managedDevices {
+            localDevices {
+                create("api34") {
+                    device = "Pixel 6"
+                    apiLevel = 34
+                    systemImageSource = "aosp-atd"
+                }
+            }
+        }
     }
 }
 
@@ -81,9 +102,25 @@ dependencies {
     // Reading bank slips on the device: OCR (Thai + English traineddata in assets/tessdata) and the slip QR.
     implementation("cz.adaptech.tesseract4android:tesseract4android:4.9.0")
     implementation("com.google.zxing:core:3.5.3")
+    // The encrypted database. 4.17.0 is the newest release that doesn't need Kotlin 2.2 (see README).
+    implementation("net.zetetic:sqlcipher-android:4.17.0")
+    implementation("androidx.sqlite:sqlite:2.6.2")
+    // App lock: fingerprint or face unlock.
+    implementation("androidx.biometric:biometric:1.1.0")
+    // BiometricPrompt needs a FragmentActivity; the fragment library biometric 1.1.0 brings is too
+    // old for the activity-result API that the file pickers use.
+    implementation("androidx.fragment:fragment:1.8.9")
+    // App lock: the "app went to the background" signal that starts the lock timeout.
+    implementation("androidx.lifecycle:lifecycle-process:2.8.3")
 
     testImplementation("junit:junit:4.13.2")
     // Runs the database code (migrations, plans) on the JVM in CI, without an emulator.
     testImplementation("org.robolectric:robolectric:4.18.1")
     testImplementation("androidx.test:core:1.7.0")
+    // The tests run the same database code on Android's own SQLite (SQLCipher only runs on a device).
+    testImplementation("androidx.sqlite:sqlite-framework:2.6.2")
+
+    androidTestImplementation("androidx.test:runner:1.7.0")
+    androidTestImplementation("androidx.test.ext:junit:1.3.0")
+    androidTestImplementation("androidx.sqlite:sqlite-framework:2.6.2")
 }

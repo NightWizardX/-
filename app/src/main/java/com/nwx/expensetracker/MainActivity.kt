@@ -4,8 +4,10 @@ import android.content.ContentResolver
 import android.content.Intent
 import android.content.res.Configuration
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
-import androidx.activity.ComponentActivity
+import android.view.WindowManager
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -17,27 +19,46 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.IntentCompat
+import androidx.fragment.app.FragmentActivity
 import com.nwx.expensetracker.data.Period
 import com.nwx.expensetracker.data.PeriodType
 import com.nwx.expensetracker.data.Repository
+import com.nwx.expensetracker.security.AppLock
+import com.nwx.expensetracker.security.Biometrics
+import com.nwx.expensetracker.security.LocalBiometrics
 import com.nwx.expensetracker.ui.AppTheme
 import com.nwx.expensetracker.ui.CategoriesScreen
 import com.nwx.expensetracker.ui.DashboardScreen
+import com.nwx.expensetracker.ui.DataProblemScreen
 import com.nwx.expensetracker.ui.EditExpenseScreen
+import com.nwx.expensetracker.ui.LockScreen
+import com.nwx.expensetracker.ui.OpeningScreen
+import com.nwx.expensetracker.ui.PinSetupScreen
 import com.nwx.expensetracker.ui.PlanEditScreen
 import com.nwx.expensetracker.ui.PlanScreen
+import com.nwx.expensetracker.ui.SecurityScreen
 import com.nwx.expensetracker.ui.SettingsScreen
 import kotlinx.coroutines.delay
 import java.net.URLDecoder
@@ -46,20 +67,46 @@ import java.time.Duration
 import java.time.LocalDate
 import java.time.LocalDateTime
 
-class MainActivity : ComponentActivity() {
-    /** A slip image shared to the app ("แชร์" → บันทึกรายจ่าย), waiting to be opened. */
+class MainActivity : FragmentActivity() { // BiometricPrompt needs a FragmentActivity
+    /** A slip image shared to the app ("แชร์" → บันทึกรายจ่าย), waiting to be opened (after the PIN). */
     private val sharedSlip = mutableStateOf<String?>(null)
 
     /** The day the daily budget is for. Moves on at midnight, and when the app comes back after a while. */
     private val today = mutableStateOf(LocalDate.now())
 
+    private lateinit var lock: AppLock
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        lock = AppLock.get(this)
+        // BiometricPrompt has to be made before the activity starts.
+        val biometrics = Biometrics(this)
+        // Recent apps shows the app's icon instead of a picture of the last screen (Android 13+;
+        // older versions get FLAG_SECURE while the lock is on, below).
+        if (Build.VERSION.SDK_INT >= 33) setRecentsScreenshotEnabled(false)
+        protectScreen()
         // After a restart the saved screen stack already holds the shared slip.
         if (savedInstanceState == null) sharedSlip.value = slipFrom(intent)
+        AppData.open(this)
         setContent {
-            AppTheme { App(sharedSlip, today) }
+            AppTheme {
+                CompositionLocalProvider(LocalBiometrics provides biometrics) {
+                    val lockSettings by lock.changes.collectAsState()
+                    LaunchedEffect(lockSettings) { protectScreen() }
+                    Root(lock, sharedSlip, today)
+                }
+            }
+        }
+    }
+
+    /** FLAG_SECURE: no screenshots or screen recording, and a blank picture in Recent apps. */
+    private fun protectScreen() {
+        val secure = lock.blockScreenshots || (Build.VERSION.SDK_INT < 33 && lock.enabled)
+        if (secure) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        } else {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
         }
     }
 
@@ -113,6 +160,15 @@ private sealed interface Screen {
         override val route = "categories"
     }
 
+    data object Security : Screen {
+        override val route = "security"
+    }
+
+    /** Sets the PIN: turns the lock on, or changes the PIN (after asking for the current one). */
+    data object PinSetup : Screen {
+        override val route = "pin-setup"
+    }
+
     /** A savings plan; [planId] null = the current one. */
     data class PlanOverview(val planId: Long?) : Screen {
         override val route: String get() = "plan" + (planId?.let { "/$it" } ?: "")
@@ -128,6 +184,8 @@ private sealed interface Screen {
             route == Dashboard.route -> Dashboard
             route == Settings.route -> Settings
             route == Categories.route -> Categories
+            route == Security.route -> Security
+            route == PinSetup.route -> PinSetup
             route == "plan" -> PlanOverview(null)
             route.startsWith("plan/") -> route.removePrefix("plan/").toLongOrNull()?.let { PlanOverview(it) }
             route.startsWith("plan-edit/") -> PlanEdit(route.removePrefix("plan-edit/").toLongOrNull())
@@ -155,8 +213,54 @@ private val PeriodSaver = listSaver<Period, String>(
     restore = { runCatching { Period(PeriodType.valueOf(it[0]), LocalDate.parse(it[1]), LocalDate.parse(it[2])) }.getOrNull() },
 )
 
+private const val APP_STATE = "app"
+
+/**
+ * What covers the app, in order: the lock screen, setting a new PIN after "forgot PIN", the database
+ * opening or failing to open. Only then the app itself.
+ */
 @Composable
-private fun App(sharedSlip: MutableState<String?>, todayState: MutableState<LocalDate>) {
+private fun Root(lock: AppLock, sharedSlip: MutableState<String?>, today: MutableState<LocalDate>) {
+    val context = LocalContext.current
+    val locked by lock.locked.collectAsState()
+    val data by AppData.state.collectAsState()
+    var newPinAfterForgot by rememberSaveable { mutableStateOf(false) }
+    // The app's saved state (open screens, half-filled forms, a file picker's pending result) is
+    // kept while the lock screen covers it, and comes back after the PIN.
+    val holder = rememberSaveableStateHolder()
+
+    fun deleteEverything() {
+        holder.removeState(APP_STATE) // the screens of the deleted data don't come back
+        newPinAfterForgot = false
+        AppData.deleteEverything(context, lock)
+    }
+
+    val state = data
+    when {
+        locked -> LockScreen(lock, onPinForgotten = { newPinAfterForgot = true }, onDeleteEverything = ::deleteEverything)
+        newPinAfterForgot -> PinSetupScreen(
+            lock = lock,
+            title = "ตั้ง PIN ใหม่",
+            onDone = { newPinAfterForgot = false },
+            onCancel = { newPinAfterForgot = false },
+        )
+        state is AppData.State.Opening -> OpeningScreen()
+        state is AppData.State.Problem -> DataProblemScreen(
+            problem = state.problem,
+            onRetry = { AppData.open(context) },
+            onDeleteEverything = ::deleteEverything,
+        )
+        else -> holder.SaveableStateProvider(APP_STATE) { App(sharedSlip, today, lock, ::deleteEverything) }
+    }
+}
+
+@Composable
+private fun App(
+    sharedSlip: MutableState<String?>,
+    todayState: MutableState<LocalDate>,
+    lock: AppLock,
+    onDeleteEverything: () -> Unit,
+) {
     val context = LocalContext.current
     val repo = remember { Repository.get(context) }
     var stack by rememberSaveable(stateSaver = StackSaver) { mutableStateOf(listOf<Screen>(Screen.Dashboard)) }
@@ -244,8 +348,23 @@ private fun App(sharedSlip: MutableState<String?>, todayState: MutableState<Loca
                 onBack = ::pop,
                 onCategories = { push(Screen.Categories) },
                 onPlan = { push(Screen.PlanOverview(null)) },
+                onSecurity = { push(Screen.Security) },
+                onDeleteEverything = onDeleteEverything,
             )
             Screen.Categories -> CategoriesScreen(onBack = ::pop)
+            Screen.Security -> SecurityScreen(onBack = ::pop, onSetPin = { push(Screen.PinSetup) })
+            Screen.PinSetup -> {
+                val changing = remember { lock.enabled }
+                PinSetupScreen(
+                    lock = lock,
+                    title = if (changing) "ตั้ง PIN ใหม่" else "ตั้ง PIN สำหรับเปิดแอป",
+                    onDone = {
+                        pop()
+                        Toast.makeText(context, if (changing) "เปลี่ยน PIN แล้ว" else "เปิดล็อกแอปแล้ว", Toast.LENGTH_SHORT).show()
+                    },
+                    onCancel = ::pop,
+                )
+            }
             is Screen.PlanOverview -> PlanScreen(
                 planId = screen.planId,
                 today = today,
@@ -258,5 +377,30 @@ private fun App(sharedSlip: MutableState<String?>, todayState: MutableState<Loca
                 PlanEditScreen(planId = screen.planId, today = today, onDone = ::pop)
             }
         }
+    }
+
+    // Asked once, on the first start after installing or updating to the version with the lock.
+    val lockSettings by lock.changes.collectAsState()
+    val askAboutLock = remember(lockSettings) { !lock.asked && !lock.enabled }
+    if (askAboutLock && stack.last() == Screen.Dashboard) {
+        AlertDialog(
+            onDismissRequest = { lock.asked = true },
+            properties = DialogProperties(dismissOnClickOutside = false),
+            icon = { Icon(Icons.Filled.Lock, contentDescription = null) },
+            title = { Text("ล็อกแอปด้วย PIN ไหม?") },
+            text = {
+                Text(
+                    "ตั้ง PIN 6 หลัก (ใช้ลายนิ้วมือหรือใบหน้าได้ด้วย) กันคนที่หยิบมือถือของคุณไปเปิดดูรายจ่ายและเงินเก็บ\n\n" +
+                        "เปลี่ยนใจได้ทุกเมื่อที่ ตั้งค่า > ล็อกแอปและความปลอดภัย"
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    lock.asked = true
+                    push(Screen.PinSetup)
+                }) { Text("ตั้ง PIN") }
+            },
+            dismissButton = { TextButton(onClick = { lock.asked = true }) { Text("ไว้ทีหลัง") } },
+        )
     }
 }

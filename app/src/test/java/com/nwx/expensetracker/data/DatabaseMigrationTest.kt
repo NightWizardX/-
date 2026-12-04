@@ -54,7 +54,7 @@ class DatabaseMigrationTest {
         prefs.edit().putLong(LEGACY_BUDGET_KEY, 1_200_000L).putLong("last_category", 11L).commit()
         createVersion1Database("upgrade.db")
 
-        val repo = Repository(context, "upgrade.db")
+        val repo = testRepository(context, "upgrade.db")
 
         val cats = repo.categories()
         assertEquals(listOf(1L, 5L, 6L, 11L), cats.map { it.id })
@@ -86,8 +86,8 @@ class DatabaseMigrationTest {
     @Test
     fun newAndUpgradedDatabasesHaveTheSameSchema() {
         createVersion1Database("old.db")
-        Repository(context, "old.db").categories()
-        Repository(context, "new.db").categories()
+        testRepository(context, "old.db").categories()
+        testRepository(context, "new.db").categories()
 
         assertEquals(schema("new.db"), schema("old.db"))
         assertTrue(schema("new.db").any { it.contains("CREATE TABLE plans") })
@@ -95,10 +95,10 @@ class DatabaseMigrationTest {
 
     @Test
     fun newDatabaseHasTheDefaultCategoriesWithFixedCosts() {
-        val cats = Repository(context, "fresh.db").categories()
+        val cats = testRepository(context, "fresh.db").categories()
         assertEquals(10, cats.size)
         assertEquals(setOf("บิล/ค่าน้ำไฟ", "ที่พัก"), cats.filter { it.fixed }.map { it.name }.toSet())
-        assertEquals(0L, Repository(context, "fresh.db").monthlyBudget)
+        assertEquals(0L, testRepository(context, "fresh.db").monthlyBudget)
     }
 
     private fun schema(name: String): List<String> =

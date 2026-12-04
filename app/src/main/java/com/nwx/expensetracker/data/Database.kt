@@ -2,8 +2,10 @@ package com.nwx.expensetracker.data
 
 import android.content.ContentValues
 import android.content.Context
-import android.database.sqlite.SQLiteDatabase
-import android.database.sqlite.SQLiteOpenHelper
+import android.database.Cursor
+import android.database.sqlite.SQLiteDatabase.CONFLICT_NONE
+import androidx.sqlite.db.SupportSQLiteDatabase
+import androidx.sqlite.db.SupportSQLiteOpenHelper
 
 private val DEFAULT_CATEGORIES = listOf(
     Triple("อาหาร", "🍜", 0xFFFF7043),
@@ -26,34 +28,55 @@ internal const val LEGACY_BUDGET_KEY = "monthly_budget"
  * The app's SQLite database.
  *
  * A new install builds version 1 and then runs every migration, so a new database and an upgraded
- * one always end up with the same schema. SQLiteOpenHelper runs onCreate/onUpgrade and the version
+ * one always end up with the same schema. The open helper runs onCreate/onUpgrade and the version
  * bump in one transaction: if a migration fails, nothing changes and the old version opens next time.
+ *
+ * [factory] decides the SQLite underneath: SQLCipher in the app ([SecureDatabase]), Android's own
+ * SQLite in the JVM tests. [name] null keeps the database in memory.
  */
-internal class ExpenseDb(context: Context, name: String? = "expenses.db") :
-    SQLiteOpenHelper(context, name, null, VERSION) {
+internal class ExpenseDb(context: Context, name: String?, factory: SupportSQLiteOpenHelper.Factory) {
 
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
-    override fun onCreate(db: SQLiteDatabase) {
-        createVersion1(db)
-        onUpgrade(db, 1, VERSION)
-    }
+    private val helper = factory.create(
+        SupportSQLiteOpenHelper.Configuration.builder(context).name(name).callback(Callback()).build()
+    )
 
-    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        // MIGRATIONS[i] takes the database from version i + 1 to i + 2, one version at a time.
-        for (version in oldVersion until newVersion) MIGRATIONS[version - 1](db, this)
-    }
+    val readableDatabase: SupportSQLiteDatabase get() = helper.readableDatabase
+    val writableDatabase: SupportSQLiteDatabase get() = helper.writableDatabase
 
-    override fun onOpen(db: SQLiteDatabase) {
-        // Runs after the upgrade transaction has committed, so the copy in the database is safe now.
-        if (prefs.contains(LEGACY_BUDGET_KEY)) prefs.edit().remove(LEGACY_BUDGET_KEY).apply()
-    }
+    fun close() = helper.close()
 
     internal fun legacyMonthlyBudget(): Long = prefs.getLong(LEGACY_BUDGET_KEY, 0L)
 
+    private inner class Callback : SupportSQLiteOpenHelper.Callback(VERSION) {
+        override fun onCreate(db: SupportSQLiteDatabase) {
+            createVersion1(db)
+            onUpgrade(db, 1, VERSION)
+        }
+
+        override fun onUpgrade(db: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) {
+            // MIGRATIONS[i] takes the database from version i + 1 to i + 2, one version at a time.
+            for (version in oldVersion until newVersion) MIGRATIONS[version - 1](db, this@ExpenseDb)
+        }
+
+        // onDowngrade keeps its default: refuse to open (an older app must not guess at a newer schema).
+
+        override fun onOpen(db: SupportSQLiteDatabase) {
+            // Runs after the upgrade transaction has committed, so the copy in the database is safe now.
+            if (prefs.contains(LEGACY_BUDGET_KEY)) prefs.edit().remove(LEGACY_BUDGET_KEY).apply()
+        }
+
+        override fun onCorruption(db: SupportSQLiteDatabase) {
+            // The default deletes the file and starts an empty database. An encrypted database opened
+            // with the wrong key looks just like a damaged one, so keep the file: opening fails and
+            // the app offers to restore a backup instead (see SecureDatabase).
+        }
+    }
+
     companion object {
         /** Each entry upgrades by one version. Add new ones at the end; never change a released one. */
-        private val MIGRATIONS: List<(SQLiteDatabase, ExpenseDb) -> Unit> = listOf(
+        private val MIGRATIONS: List<(SupportSQLiteDatabase, ExpenseDb) -> Unit> = listOf(
             ::migrateTo2,
         )
 
@@ -61,8 +84,18 @@ internal class ExpenseDb(context: Context, name: String? = "expenses.db") :
     }
 }
 
+/** Runs [sql] with [args] (null: none); the same call for Android's SQLite and SQLCipher. */
+internal fun SupportSQLiteDatabase.rawQuery(sql: String, args: Array<out Any?>?): Cursor =
+    if (args == null) query(sql) else query(sql, args)
+
+/** Inserts a row and returns its id. Throws if it can't (unlike Android's insert, which returns -1). */
+internal fun SupportSQLiteDatabase.insert(table: String, values: ContentValues): Long = insert(table, CONFLICT_NONE, values)
+
+internal fun SupportSQLiteDatabase.update(table: String, values: ContentValues, where: String, args: Array<out Any?>): Int =
+    update(table, CONFLICT_NONE, values, where, args)
+
 /** The schema as released in version 1.0 (database version 1). Frozen: change it only through a migration. */
-private fun createVersion1(db: SQLiteDatabase) {
+private fun createVersion1(db: SupportSQLiteDatabase) {
     db.execSQL(
         "CREATE TABLE categories (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, " +
             "emoji TEXT NOT NULL, color INTEGER NOT NULL, hidden INTEGER NOT NULL DEFAULT 0, " +
@@ -74,7 +107,7 @@ private fun createVersion1(db: SQLiteDatabase) {
     )
     db.execSQL("CREATE INDEX idx_expenses_time ON expenses(time)")
     DEFAULT_CATEGORIES.forEachIndexed { i, (name, emoji, color) ->
-        db.insert("categories", null, ContentValues().apply {
+        db.insert("categories", ContentValues().apply {
             put("name", name)
             put("emoji", emoji)
             put("color", color.toInt())
@@ -84,7 +117,7 @@ private fun createVersion1(db: SQLiteDatabase) {
 }
 
 /** Daily budget plans: bills, plans, money coming in, and settings that hold money amounts. */
-private fun migrateTo2(db: SQLiteDatabase, helper: ExpenseDb) {
+private fun migrateTo2(db: SupportSQLiteDatabase, helper: ExpenseDb) {
     // Which bill an expense paid (null = ordinary spending), and expenses left out of the daily
     // budget on purpose, such as paying off a credit card whose purchases were already recorded.
     db.execSQL("ALTER TABLE expenses ADD COLUMN bill_id INTEGER")

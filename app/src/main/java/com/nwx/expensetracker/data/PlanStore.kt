@@ -2,7 +2,7 @@ package com.nwx.expensetracker.data
 
 import android.content.ContentValues
 import android.database.Cursor
-import android.database.sqlite.SQLiteDatabase
+import androidx.sqlite.db.SupportSQLiteDatabase
 import java.time.LocalDate
 
 /** Reads and writes plans, bills and incomes. The arithmetic is in [PlanMath]. */
@@ -10,7 +10,7 @@ class PlanStore internal constructor(private val repo: Repository, private val h
 
     // ---------- plans ----------
 
-    private fun readPlans(db: SQLiteDatabase, where: String, args: Array<String>?): List<Plan> =
+    private fun readPlans(db: SupportSQLiteDatabase, where: String, args: Array<String>?): List<Plan> =
         db.rawQuery(
             "SELECT id, start_date, end_date, cycle, starting_money, target, reserve, mode FROM plans $where " +
                 "ORDER BY start_date DESC, id DESC",
@@ -75,7 +75,7 @@ class PlanStore internal constructor(private val repo: Repository, private val h
                     put("sort", i)
                 }
                 if (b.id == 0L) {
-                    db.insert("bills", null, values)
+                    db.insert("bills", values)
                 } else {
                     db.update("bills", values, "id = ?", arrayOf(b.id.toString()))
                     b.id
@@ -110,14 +110,14 @@ class PlanStore internal constructor(private val repo: Repository, private val h
                         )
                     }
                 }
-                id = db.insert("plans", null, values)
+                id = db.insert("plans", values)
             } else {
                 db.update("plans", values, "id = ?", arrayOf(plan.id.toString()))
                 id = plan.id
             }
             db.delete("plan_bills", "plan_id = ?", arrayOf(id.toString()))
             bills.zip(billIds).forEach { (b, billId) ->
-                db.insert("plan_bills", null, ContentValues().apply {
+                db.insert("plan_bills", ContentValues().apply {
                     put("plan_id", id)
                     put("bill_id", billId)
                     put("planned", b.amount)
@@ -143,7 +143,7 @@ class PlanStore internal constructor(private val repo: Repository, private val h
         repo.changed()
     }
 
-    private fun deletePlan(db: SQLiteDatabase, planId: Long) {
+    private fun deletePlan(db: SupportSQLiteDatabase, planId: Long) {
         db.delete("plan_bills", "plan_id = ?", arrayOf(planId.toString()))
         db.delete("plans", "id = ?", arrayOf(planId.toString()))
     }
@@ -192,7 +192,7 @@ class PlanStore internal constructor(private val repo: Repository, private val h
             put("note", safeTake(income.note.trim(), MAX_NOTE_LENGTH))
         }
         val id = if (income.id == 0L) {
-            db.insert("incomes", null, values)
+            db.insert("incomes", values)
         } else {
             db.update("incomes", values, "id = ?", arrayOf(income.id.toString()))
             income.id

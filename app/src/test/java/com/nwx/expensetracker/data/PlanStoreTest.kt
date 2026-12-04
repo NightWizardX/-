@@ -30,7 +30,7 @@ class PlanStoreTest {
     @Before
     fun setUp() {
         context = ApplicationProvider.getApplicationContext()
-        repo = Repository(context, null)
+        repo = testRepository(context)
     }
 
     private val food get() = repo.categories().first { it.name == "อาหาร" }.id
@@ -190,7 +190,7 @@ class PlanStoreTest {
         assertTrue(text, text.contains(",จ่ายบิล: ค่าเช่า\n"))
         assertTrue(text, text.contains(",ไม่นับในงบ\n"))
 
-        val other = Repository(context, null)
+        val other = testRepository(context)
         other.plans.save(plan(), listOf(Bill(name = "ค่าเช่า", amount = baht(3_500))))
         assertEquals(3, other.importCsv(ByteArrayInputStream(out.toByteArray())))
         val imported = other.allExpenses()
@@ -215,7 +215,7 @@ class PlanStoreTest {
         assertEquals(baht(250), repo.plans.usualDailySpending(today))
 
         // Too little history to go by.
-        val newUser = Repository(context, null)
+        val newUser = testRepository(context)
         newUser.saveExpense(Expense(amount = baht(100), categoryId = food, note = "", time = at(today.minusDays(10))))
         assertNull(newUser.plans.usualDailySpending(today))
     }

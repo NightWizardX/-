@@ -20,6 +20,10 @@ import sys
 # versions before 13. It is the app's own permission, not one that unlocks anything.
 ALLOWED_PERMISSIONS = {
     "com.nwx.expensetracker.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",
+    # Fingerprint or face unlock for the app lock (androidx.biometric). Granted at install without
+    # asking, and unlocks nothing but the system's own prompt. USE_FINGERPRINT is the Android 8 name.
+    "android.permission.USE_BIOMETRIC",
+    "android.permission.USE_FINGERPRINT",
 }
 
 # Components other apps may start, and the permission the caller must hold (None: anyone).
