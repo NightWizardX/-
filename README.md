@@ -69,6 +69,17 @@
 
 ต้องการ Android 8.0 (API 26) ขึ้นไป
 
+### ลองเวอร์ชันใหม่คู่กับแอปเดิม (แอปทดลอง)
+APK แบบ preview ติดตั้งเป็นอีกแอปหนึ่ง ชื่อ **บันทึกรายจ่าย (ทดลอง)** ไอคอนพื้นสีน้ำเงิน
+(แพ็กเกจ `com.nwx.expensetracker.preview`) จึงลองเวอร์ชันใหม่ได้โดยไม่แตะแอปเดิมและข้อมูลในแอปเดิม
+และไม่เปลี่ยน APK ในหน้า Releases
+- build ด้วย `gradle assemblePreview` ได้ `app/build/outputs/apk/preview/app-preview.apk`
+  เหมือน release ทุกอย่าง (ย่อโค้ด ไม่ debuggable) ต่างแค่ชื่อ ไอคอน และเซ็นด้วยคีย์ debug ของเครื่องที่ build
+- แอปทดลองเริ่มจากข้อมูลว่าง ถ้าอยากลองกับข้อมูลจริง ให้ส่งออก CSV จากแอปเดิมแล้วนำเข้าในแอปทดลอง
+  (ไฟล์สำรองแบบเข้ารหัสใช้ข้ามกันได้ระหว่างแอปทดลองกับแอปตัวจริงตั้งแต่เวอร์ชันนี้)
+- APK ทดลองที่ build จากเครื่องอื่นติดตั้งทับตัวเดิมไม่ได้ (คนละคีย์) ต้องถอนแอปทดลองก่อน ซึ่งข้อมูลในแอปทดลองจะหาย
+  สร้างไฟล์สำรองไว้ก่อนถ้าต้องการเก็บ ถอนแอปทดลองเมื่อไหร่ก็ได้ ไม่กระทบแอปเดิม
+
 ## ตั้งค่าคีย์เซ็นแอป (ทำครั้งเดียว)
 Android จะยอมติดตั้งทับ (อัปเดต) ก็ต่อเมื่อ APK ใหม่เซ็นด้วยคีย์เดียวกับตัวเดิม
 คีย์นี้เป็นความลับและ repo นี้เป็นสาธารณะ จึงเก็บไว้ใน GitHub Secrets ไม่ใช่ในโค้ด
@@ -157,6 +168,7 @@ apksigner verify --print-certs expense-tracker.apk  # "certificate SHA-256 diges
 - **Command line:** ติดตั้ง Gradle 8.11+ และ Android SDK แล้วรัน
   ```bash
   gradle assembleRelease      # ได้ไฟล์ app/build/outputs/apk/release/app-release.apk
+  gradle assemblePreview      # แอปทดลอง ติดตั้งคู่กับแอปจริงได้ (ดู "ลองเวอร์ชันใหม่คู่กับแอปเดิม")
   gradle testReleaseUnitTest  # unit tests
   python3 scripts/check-apk.py app/build/outputs/apk/release/app-release.apk  # ตรวจ APK แบบเดียวกับ CI
   gradle api34DebugAndroidTest  # test บน emulator ที่ Gradle ดาวน์โหลดและเปิดให้ (ต้องเปิด virtualization ของเครื่อง)

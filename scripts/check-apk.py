@@ -16,10 +16,8 @@ import re
 import subprocess
 import sys
 
-# androidx.core declares this one to guard receivers registered as not exported on Android
-# versions before 13. It is the app's own permission, not one that unlocks anything.
+# Besides these, <package>.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION (see check()).
 ALLOWED_PERMISSIONS = {
-    "com.nwx.expensetracker.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",
     # Fingerprint or face unlock for the app lock (androidx.biometric). Granted at install without
     # asking, and unlocks nothing but the system's own prompt. USE_FINGERPRINT is the Android 8 name.
     "android.permission.USE_BIOMETRIC",
@@ -110,10 +108,16 @@ def flag(value):
 
 def check(apk, tool):
     problems = []
+    badging = aapt2(tool, "dump", "badging", apk)
+    package = re.search(r"^package: name='([^']+)'", badging, re.M).group(1)
 
+    # androidx.core declares this one to guard receivers registered as not exported on Android
+    # versions before 13. It is the app's own permission, named after its package (which differs
+    # for the trial build), not one that unlocks anything.
+    allowed = ALLOWED_PERMISSIONS | {f"{package}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION"}
     permissions = aapt2(tool, "dump", "permissions", apk)
     requested = set(re.findall(r"^uses-permission(?:-sdk-23)?: name='([^']+)'", permissions, re.M))
-    for permission in sorted(requested - ALLOWED_PERMISSIONS):
+    for permission in sorted(requested - allowed):
         if permission == "android.permission.INTERNET":
             problems.append("asks for INTERNET; the app must work offline (a library may have added it: "
                             'strip it in AndroidManifest.xml with tools:node="remove")')
@@ -123,7 +127,7 @@ def check(apk, tool):
     roots = parse_xmltree(aapt2(tool, "dump", "xmltree", "--file", "AndroidManifest.xml", apk))
     elements = [e for root in roots for e in root.walk()]
     apps = [e for e in elements if e.tag == "application"]
-    if "application-debuggable" in aapt2(tool, "dump", "badging", apk) or any(flag(a.attrs.get("debuggable")) for a in apps):
+    if "application-debuggable" in badging or any(flag(a.attrs.get("debuggable")) for a in apps):
         problems.append("is debuggable")
     if any(flag(a.attrs.get("testOnly")) for a in apps):
         problems.append("is a test-only build")
@@ -149,6 +153,7 @@ def check(apk, tool):
             problems.append(f"exports {e.tag} {name} without {needed} (has {e.attrs.get('permission') or 'no permission'})")
 
     print(f"Checked {apk} with {tool}")
+    print(f"  package:     {package}")
     print(f"  permissions: {', '.join(sorted(requested)) or 'none'}")
     print(f"  exported:    {', '.join(exported) or 'none'}")
     return problems

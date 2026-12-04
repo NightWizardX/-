@@ -57,6 +57,17 @@ android {
             // updated by, one signed with the release key.
             signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
         }
+        // A trial build that installs beside the app people use, to try a new version without
+        // touching it: its own package name, name, icon colour and (empty) data. Otherwise the same
+        // as release: minified, not debuggable. gradle assemblePreview
+        create("preview") {
+            initWith(getByName("release"))
+            applicationIdSuffix = ".preview"
+            versionNameSuffix = "-preview"
+            // The release key stays for releases: this one is signed with the debug key of the
+            // machine that builds it. One built elsewhere installs only after removing this one.
+            signingConfig = signingConfigs.getByName("debug")
+        }
     }
 
     compileOptions {

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The trial build (build type "preview"): named so it can't be mistaken for the real app,
+     on the home screen and in the share menu. -->
+<resources>
+    <string name="app_name">บันทึกรายจ่าย (ทดลอง)</string>
+    <string name="share_slip">บันทึกรายจ่ายจากสลิป (ทดลอง)</string>
+</resources>
