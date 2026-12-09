@@ -17,6 +17,9 @@ sealed interface Cycle {
     /** Every week on [day], e.g. weekly pocket money. */
     data class Weekly(val day: DayOfWeek) : Cycle
 
+    /** A Thai civil servant's salary paid in one round a month: on the pay day in [GovernmentPay]. */
+    data object GovernmentSalary : Cycle
+
     /** The first payday after [date]. */
     fun nextPayday(date: LocalDate): LocalDate = when (this) {
         is Monthly -> {
@@ -29,6 +32,7 @@ sealed interface Cycle {
             }
         }
         is Weekly -> date.with(TemporalAdjusters.next(day))
+        GovernmentSalary -> GovernmentPay.nextSalaryDay(date)
     }
 
     /** Last day of a period that starts on [start]: the day before the next payday. */
@@ -37,6 +41,8 @@ sealed interface Cycle {
     fun encode(): String = when (this) {
         is Monthly -> "M$day"
         is Weekly -> "W${day.value}"
+        // 1: paid in one round. Pay in two rounds would need its own code.
+        GovernmentSalary -> "G1"
     }
 
     companion object {
@@ -45,6 +51,7 @@ sealed interface Cycle {
             return when (s.firstOrNull()) {
                 'M' -> if (n in 1..31) Monthly(n) else null
                 'W' -> if (n in 1..7) Weekly(DayOfWeek.of(n)) else null
+                'G' -> if (n == 1) GovernmentSalary else null
                 else -> null
             }
         }

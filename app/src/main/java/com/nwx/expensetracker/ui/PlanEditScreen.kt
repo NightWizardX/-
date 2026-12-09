@@ -112,6 +112,13 @@ private val BillRowsSaver = listSaver<List<BillRow>, String>(
     },
 )
 
+/** The kinds of [Cycle] the form offers, in the order of its buttons. */
+private enum class PayKind(val label: String) {
+    MONTHLY("รายเดือน"),
+    WEEKLY("รายสัปดาห์"),
+    GOVERNMENT("ข้าราชการ"),
+}
+
 private enum class BillProblem(val message: String) {
     NAME("ใส่ชื่อบิล"),
     AMOUNT("ใส่จำนวนเงินที่มากกว่า 0"),
@@ -150,7 +157,7 @@ fun PlanEditScreen(planId: Long?, today: LocalDate, onDone: () -> Unit) {
 
     // Saveable so a half-filled form survives the app being killed in the background.
     var loaded by rememberSaveable { mutableStateOf(false) }
-    var weekly by rememberSaveable { mutableStateOf(false) }
+    var payKind by rememberSaveable { mutableStateOf(PayKind.MONTHLY) }
     var monthDay by rememberSaveable { mutableIntStateOf(25) }
     var weekDay by rememberSaveable { mutableIntStateOf(DayOfWeek.MONDAY.value) }
     /** yyyy-MM-dd chosen by the user; empty = the day before the next payday. */
@@ -212,13 +219,14 @@ fun PlanEditScreen(planId: Long?, today: LocalDate, onDone: () -> Unit) {
         if (base != null) {
             when (val cycle = base.cycle) {
                 is Cycle.Monthly -> {
-                    weekly = false
+                    payKind = PayKind.MONTHLY
                     monthDay = cycle.day
                 }
                 is Cycle.Weekly -> {
-                    weekly = true
+                    payKind = PayKind.WEEKLY
                     weekDay = cycle.day.value
                 }
+                Cycle.GovernmentSalary -> payKind = PayKind.GOVERNMENT
             }
             targetText = if (base.target > 0) Money.input(base.target) else ""
             reserveText = if (base.reserve > 0) Money.input(base.reserve) else ""
@@ -233,7 +241,11 @@ fun PlanEditScreen(planId: Long?, today: LocalDate, onDone: () -> Unit) {
     }
 
     val c = ctx
-    val cycle: Cycle = if (weekly) Cycle.Weekly(DayOfWeek.of(weekDay)) else Cycle.Monthly(monthDay)
+    val cycle: Cycle = when (payKind) {
+        PayKind.MONTHLY -> Cycle.Monthly(monthDay)
+        PayKind.WEEKLY -> Cycle.Weekly(DayOfWeek.of(weekDay))
+        PayKind.GOVERNMENT -> Cycle.GovernmentSalary
+    }
     val start = c?.existing?.start ?: today
     val finishedPlan = c?.existing?.end?.isBefore(today) == true
     val latestEnd = listOfNotNull(start.plusDays(Plan.MAX_DAYS - 1L), c?.nextStart?.minusDays(1)).min()
@@ -350,26 +362,22 @@ fun PlanEditScreen(planId: Long?, today: LocalDate, onDone: () -> Unit) {
         ) {
             FormSection("เงินเข้าเมื่อไร") {
                 SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                    SegmentedButton(
-                        selected = !weekly,
-                        onClick = {
-                            weekly = false
-                            customEnd = ""
-                        },
-                        shape = SegmentedButtonDefaults.itemShape(0, 2),
-                    ) { Text("รายเดือน") }
-                    SegmentedButton(
-                        selected = weekly,
-                        onClick = {
-                            weekly = true
-                            customEnd = ""
-                        },
-                        shape = SegmentedButtonDefaults.itemShape(1, 2),
-                    ) { Text("รายสัปดาห์") }
+                    PayKind.entries.forEach { kind ->
+                        SegmentedButton(
+                            selected = payKind == kind,
+                            onClick = {
+                                payKind = kind
+                                customEnd = ""
+                            },
+                            shape = SegmentedButtonDefaults.itemShape(kind.ordinal, PayKind.entries.size),
+                            // No check mark, so three labels fit side by side on a small phone.
+                            icon = {},
+                        ) { Text(kind.label) }
+                    }
                 }
                 Spacer(Modifier.height(12.dp))
-                if (!weekly) {
-                    ExposedDropdownMenuBox(expanded = dayMenu, onExpandedChange = { dayMenu = it }) {
+                when (payKind) {
+                    PayKind.MONTHLY -> ExposedDropdownMenuBox(expanded = dayMenu, onExpandedChange = { dayMenu = it }) {
                         OutlinedTextField(
                             value = monthDayLabel(monthDay),
                             onValueChange = {},
@@ -393,8 +401,7 @@ fun PlanEditScreen(planId: Long?, today: LocalDate, onDone: () -> Unit) {
                             }
                         }
                     }
-                } else {
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    PayKind.WEEKLY -> FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         DayOfWeek.values().forEach { dow ->
                             FilterChip(
                                 selected = weekDay == dow.value,
@@ -405,6 +412,16 @@ fun PlanEditScreen(planId: Long?, today: LocalDate, onDone: () -> Unit) {
                                 label = { Text(weekDayLabel(dow.value)) },
                             )
                         }
+                    }
+                    PayKind.GOVERNMENT -> Column {
+                        Text("เงินเดือนออกครั้งหน้า: วัน${ThaiDate.long(cycle.nextPayday(start))}")
+                        Text(
+                            "ตามหลักเกณฑ์กรมบัญชีกลางแบบรับรอบเดียว: 3 วันทำการก่อนวันทำการสุดท้ายของเดือน " +
+                                "ไม่นับเสาร์–อาทิตย์และวันหยุดราชการ ถ้าเดือนไหนประกาศวันอื่น กด “เปลี่ยน” " +
+                                "แล้วเลือกวันก่อนเงินเดือนออก",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
                 }
                 Spacer(Modifier.height(8.dp))

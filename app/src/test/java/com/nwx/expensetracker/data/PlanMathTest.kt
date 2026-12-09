@@ -39,11 +39,23 @@ class PlanMathTest {
     }
 
     @Test
+    fun governmentSalaryPayday() {
+        val salary = Cycle.GovernmentSalary
+        assertEquals(d(2026, 12, 25), salary.nextPayday(d(2026, 12, 9)))
+        assertEquals(d(2027, 1, 26), salary.nextPayday(d(2026, 12, 25)))
+        assertEquals(d(2026, 12, 24), salary.periodEnd(d(2026, 11, 25)))
+        // Holidays on 28–30 July 2026 bring the pay day forward to the 23rd.
+        assertEquals(d(2026, 7, 22), salary.periodEnd(d(2026, 6, 25)))
+    }
+
+    @Test
     fun cycleIsStoredAsText() {
-        for (c in listOf(Cycle.Monthly(1), Cycle.Monthly(31), Cycle.Weekly(DayOfWeek.MONDAY), Cycle.Weekly(DayOfWeek.SUNDAY))) {
-            assertEquals(c, Cycle.decode(c.encode()))
-        }
-        for (bad in listOf("", "M", "M0", "M32", "W8", "X5", "M1x")) assertNull(bad, Cycle.decode(bad))
+        val cycles = listOf(
+            Cycle.Monthly(1), Cycle.Monthly(31), Cycle.Weekly(DayOfWeek.MONDAY), Cycle.Weekly(DayOfWeek.SUNDAY),
+            Cycle.GovernmentSalary,
+        )
+        for (c in cycles) assertEquals(c, Cycle.decode(c.encode()))
+        for (bad in listOf("", "M", "M0", "M32", "W8", "X5", "M1x", "G", "G0", "G2", "G1x")) assertNull(bad, Cycle.decode(bad))
     }
 
     private val plan = Plan(

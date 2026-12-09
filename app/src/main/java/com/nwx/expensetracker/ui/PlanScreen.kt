@@ -118,6 +118,7 @@ internal fun weekDayLabel(day: Int): String = DAY_NAMES[day - 1]
 internal fun cycleLabel(cycle: Cycle): String = when (cycle) {
     is Cycle.Monthly -> "เงินเข้า" + if (cycle.day == 31) "สิ้นเดือน" else "ทุกวันที่ ${cycle.day}"
     is Cycle.Weekly -> "เงินเข้าทุกวัน" + weekDayLabel(cycle.day.value)
+    Cycle.GovernmentSalary -> "เงินเข้าวันเงินเดือนข้าราชการออก"
 }
 
 /** What a finished (or, while it runs, the current) period saves, against its target. */
