@@ -6,8 +6,10 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -361,7 +363,12 @@ fun PlanEditScreen(planId: Long?, today: LocalDate, onDone: () -> Unit) {
             verticalArrangement = Arrangement.spacedBy(24.dp),
         ) {
             FormSection("เงินเข้าเมื่อไร") {
-                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                // With large text a label takes two lines: every button then grows to the same height.
+                SingleChoiceSegmentedButtonRow(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(IntrinsicSize.Min)
+                ) {
                     PayKind.entries.forEach { kind ->
                         SegmentedButton(
                             selected = payKind == kind,
@@ -370,9 +377,10 @@ fun PlanEditScreen(planId: Long?, today: LocalDate, onDone: () -> Unit) {
                                 customEnd = ""
                             },
                             shape = SegmentedButtonDefaults.itemShape(kind.ordinal, PayKind.entries.size),
+                            modifier = Modifier.fillMaxHeight(),
                             // No check mark, so three labels fit side by side on a small phone.
                             icon = {},
-                        ) { Text(kind.label) }
+                        ) { Text(kind.label, textAlign = TextAlign.Center) }
                     }
                 }
                 Spacer(Modifier.height(12.dp))
