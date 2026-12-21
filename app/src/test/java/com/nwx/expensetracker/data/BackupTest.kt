@@ -63,8 +63,7 @@ class BackupTest {
         repo.monthlyBudget,
     )
 
-    private fun export(repo: Repository): ByteArray =
-        ByteArrayOutputStream().also { repo.exportBackup(it, password, fast) }.toByteArray()
+    private fun export(repo: Repository): ByteArray = repo.createBackup(password, fast).bytes
 
     @Test
     fun restoreBringsBackEverything() {

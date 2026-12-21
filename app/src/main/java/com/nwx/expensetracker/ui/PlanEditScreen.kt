@@ -58,7 +58,6 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.listSaver
@@ -91,10 +90,8 @@ import com.nwx.expensetracker.data.startMillis
 import com.nwx.expensetracker.data.toLocalDateTime
 import com.nwx.expensetracker.data.toUtcMillis
 import com.nwx.expensetracker.data.utcToLocalDate
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.temporal.ChronoUnit
@@ -151,9 +148,8 @@ private class PlanContext(
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
-fun PlanEditScreen(planId: Long?, today: LocalDate, onDone: () -> Unit) {
+fun PlanEditScreen(repo: Repository, planId: Long?, today: LocalDate, onDone: () -> Unit) {
     val context = LocalContext.current
-    val repo = remember { Repository.get(context) }
     val scope = rememberCoroutineScope()
     val isNew = planId == null
 
@@ -176,25 +172,23 @@ fun PlanEditScreen(planId: Long?, today: LocalDate, onDone: () -> Unit) {
     var dayMenu by remember { mutableStateOf(false) }
     val moneyFocus = remember { FocusRequester() }
 
-    val ctx by produceState<PlanContext?>(null, planId, today) {
-        value = withContext(Dispatchers.IO) {
-            val all = repo.plans.allPlans()
-            val existing = planId?.let { id -> all.firstOrNull { it.id == id } }
-            val start = existing?.start ?: today
-            val until = start.plusDays(Plan.MAX_DAYS.toLong())
-            val expenses = repo.expenses(start.startMillis(), until.startMillis())
-            PlanContext(
-                existing = existing,
-                current = if (planId == null) all.firstOrNull { today in it } else null,
-                nextStart = all.filter { it.id != planId && it.start.isAfter(start) }.minOfOrNull { it.start },
-                expenses = expenses,
-                incomes = repo.plans.incomes(start.startMillis(), until.startMillis()),
-                usual = repo.plans.usualDailySpending(today),
-                spentToday = expenses
-                    .filter { !it.excluded && it.billId == null && it.time.toLocalDateTime().toLocalDate() == today }
-                    .sumOf { it.amount },
-            )
-        }
+    val ctx by rememberData<PlanContext?>(null, planId, today) {
+        val all = repo.plans.allPlans()
+        val existing = planId?.let { id -> all.firstOrNull { it.id == id } }
+        val start = existing?.start ?: today
+        val until = start.plusDays(Plan.MAX_DAYS.toLong())
+        val expenses = repo.expenses(start.startMillis(), until.startMillis())
+        PlanContext(
+            existing = existing,
+            current = if (planId == null) all.firstOrNull { today in it } else null,
+            nextStart = all.filter { it.id != planId && it.start.isAfter(start) }.minOfOrNull { it.start },
+            expenses = expenses,
+            incomes = repo.plans.incomes(start.startMillis(), until.startMillis()),
+            usual = repo.plans.usualDailySpending(today),
+            spentToday = expenses
+                .filter { !it.excluded && it.billId == null && it.time.toLocalDateTime().toLocalDate() == today }
+                .sumOf { it.amount },
+        )
     }
 
     // Fill the form once: from the plan being edited, or from the latest plan for a new period.
@@ -211,12 +205,12 @@ fun PlanEditScreen(planId: Long?, today: LocalDate, onDone: () -> Unit) {
                 return@LaunchedEffect
             }
             base = p
-            initialBills = withContext(Dispatchers.IO) { repo.plans.planBills(p.id) }
+            initialBills = readData { repo.plans.planBills(p.id) }
             moneyText = Money.input(p.startingMoney)
             if (p.end != p.cycle.periodEnd(p.start)) customEnd = p.end.toString()
         } else {
-            base = withContext(Dispatchers.IO) { repo.plans.latest() }
-            initialBills = withContext(Dispatchers.IO) { repo.plans.activeBills().map { it to it.amount } }
+            base = readData { repo.plans.latest() }
+            initialBills = readData { repo.plans.activeBills().map { it to it.amount } }
         }
         if (base != null) {
             when (val cycle = base.cycle) {
@@ -294,13 +288,12 @@ fun PlanEditScreen(planId: Long?, today: LocalDate, onDone: () -> Unit) {
             else -> {
                 saving = true
                 scope.launch {
-                    val ok = withContext(Dispatchers.IO) { runCatching { repo.plans.save(d, planBills) }.isSuccess }
-                    if (ok) {
+                    if (trySave { repo.plans.save(d, planBills) }) {
                         Toast.makeText(context, if (isNew) "เริ่มแผนแล้ว" else "บันทึกแผนแล้ว", Toast.LENGTH_SHORT).show()
                         onDone()
                     } else {
                         saving = false
-                        Toast.makeText(context, "บันทึกแผนไม่สำเร็จ", Toast.LENGTH_LONG).show()
+                        Toast.makeText(context, SAVE_FAILED, Toast.LENGTH_LONG).show()
                     }
                 }
             }

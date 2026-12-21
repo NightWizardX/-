@@ -125,6 +125,8 @@ class MainActivity : FragmentActivity() { // BiometricPrompt needs a FragmentAct
 
     private fun slipFrom(intent: Intent?): String? {
         if (intent?.action != Intent.ACTION_SEND || intent.type?.startsWith("image/") != true) return null
+        // Opened from Recent apps with the intent of an earlier share: that slip has been dealt with.
+        if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return null
         // Only content:// (the sharing app grants access to that one item); a file:// path could
         // point into this app's private storage.
         return IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
@@ -311,6 +313,7 @@ private fun App(
     ) { s ->
         when (val screen = s.last()) {
             Screen.Dashboard -> DashboardScreen(
+                repo = repo,
                 period = period,
                 today = today,
                 listState = dashboardListState,
@@ -331,6 +334,7 @@ private fun App(
             )
             is Screen.Edit -> key(screen) {
                 EditExpenseScreen(
+                    repo = repo,
                     expenseId = screen.expenseId,
                     defaultDate = screen.date,
                     slipUri = screen.slip,
@@ -339,6 +343,7 @@ private fun App(
                 )
             }
             Screen.Settings -> SettingsScreen(
+                repo = repo,
                 lock = lock,
                 onBack = ::pop,
                 onCategories = { push(Screen.Categories) },
@@ -346,7 +351,7 @@ private fun App(
                 onSecurity = { push(Screen.Security) },
                 onDeleteEverything = onDeleteEverything,
             )
-            Screen.Categories -> CategoriesScreen(onBack = ::pop)
+            Screen.Categories -> CategoriesScreen(repo, onBack = ::pop)
             Screen.Security -> SecurityScreen(lock, onBack = ::pop, onSetPin = { push(Screen.PinSetup) })
             Screen.PinSetup -> {
                 val changing = remember { lock.enabled }
@@ -363,6 +368,7 @@ private fun App(
                 )
             }
             is Screen.PlanOverview -> PlanScreen(
+                repo = repo,
                 planId = screen.planId,
                 today = today,
                 onBack = ::pop,
@@ -371,7 +377,7 @@ private fun App(
                 onOpenPlan = { push(Screen.PlanOverview(it)) },
             )
             is Screen.PlanEdit -> key(screen) {
-                PlanEditScreen(planId = screen.planId, today = today, onDone = ::pop)
+                PlanEditScreen(repo, planId = screen.planId, today = today, onDone = ::pop)
             }
         }
     }

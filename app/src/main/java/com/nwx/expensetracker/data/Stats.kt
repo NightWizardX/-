@@ -87,7 +87,12 @@ object Money {
     private val SHORT = ThreadLocal.withInitial { DecimalFormat("#.#", SYMBOLS) }
 
     /** Up to 12 digits of baht and 2 of satang, e.g. "1234", "12.5", ".75". No signs or exponents. */
-    private val AMOUNT = Regex("""\d{1,12}(\.\d{0,2})?|\.\d{1,2}""")
+    private val AMOUNT = Regex("""[0-9]{1,12}(\.[0-9]{0,2})?|\.[0-9]{1,2}""")
+
+    /** [text] with the digits of any script, such as Thai ๐-๙, as 0-9. */
+    fun plainDigits(text: String): String = buildString(text.length) {
+        for (c in text) append(if (c.isDigit()) '0' + Character.digit(c, 10) else c)
+    }
 
     fun format(satang: Long): String =
         "฿" + FULL.get()!!.format(BigDecimal.valueOf(satang, 2))
@@ -111,7 +116,7 @@ object Money {
      * imported file can't make it allocate a gigantic number.
      */
     fun parse(text: String): Long? {
-        val clean = text.replace(",", "").replace("฿", "").trim()
+        val clean = plainDigits(text).replace(",", "").replace("฿", "").trim()
         if (!AMOUNT.matches(clean)) return null
         val v = BigDecimal(clean).movePointRight(2).setScale(0, RoundingMode.UNNECESSARY).longValueExact()
         return if (v > 0) v else null

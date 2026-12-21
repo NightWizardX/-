@@ -5,7 +5,6 @@ import android.content.Context
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
-import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.io.OutputStream
 import java.math.BigDecimal
@@ -70,12 +69,18 @@ class Repository internal constructor(context: Context, private val helper: Expe
     /** Deletes an unused category. A category that is in use is hidden instead so history stays intact. Returns true if deleted. */
     fun deleteCategory(id: Long): Boolean {
         val db = helper.writableDatabase
-        val deleted = if (categoryUsage(id) > 0) {
-            db.update("categories", ContentValues().apply { put("hidden", 1) }, "id = ?", arrayOf(id.toString()))
-            false
-        } else {
-            db.delete("categories", "id = ?", arrayOf(id.toString()))
-            true
+        val deleted: Boolean
+        db.beginTransaction() // nothing starts using the category between the check and the delete
+        try {
+            deleted = categoryUsage(id) == 0
+            if (deleted) {
+                db.delete("categories", "id = ?", arrayOf(id.toString()))
+            } else {
+                db.update("categories", ContentValues().apply { put("hidden", 1) }, "id = ?", arrayOf(id.toString()))
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
         }
         changed()
         return deleted
@@ -207,6 +212,14 @@ class Repository internal constructor(context: Context, private val helper: Expe
         get() = prefs.getLong("last_category", 0L)
         set(value) = prefs.edit().putLong("last_category", value).apply()
 
+    /** When the user last made an encrypted backup file on this phone; null if never. */
+    var lastBackup: LocalDate?
+        get() = prefs.getString("last_backup", null)?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
+        set(value) {
+            prefs.edit().putString("last_backup", value?.toString()).apply()
+            changed()
+        }
+
     var lastPeriodType: PeriodType
         get() = prefs.getString("last_period", null)
             ?.let { name -> PeriodType.entries.firstOrNull { it.name == name } }
@@ -261,11 +274,11 @@ class Repository internal constructor(context: Context, private val helper: Expe
     }
 
     /**
-     * Imports rows exported by [exportCsv]. Rows that already exist are skipped. Returns the number of rows added.
-     * Throws [IllegalArgumentException] with a user-facing message if the file is too large.
+     * Imports rows exported by [exportCsv], all at once: if anything fails, nothing is added. Rows
+     * that are recorded already are skipped. Throws [TooLargeException] for a file no export could be.
      */
-    fun importCsv(input: InputStream): Int {
-        val text = input.readTextLimited(MAX_IMPORT_BYTES).removePrefix("\uFEFF")
+    fun importCsv(input: InputStream): CsvImport {
+        val text = input.readLimited(MAX_IMPORT_BYTES).toString(Charsets.UTF_8).removePrefix("\uFEFF")
         val rows = parseCsv(text).filter { r -> r.any { it.isNotBlank() } }
         val db = helper.writableDatabase
         val catsByName = categories().associateBy { it.name }.toMutableMap()
@@ -276,14 +289,19 @@ class Repository internal constructor(context: Context, private val helper: Expe
         // the same minute) must both be imported unless the database already has two.
         val unclaimed = HashMap<String, Int>()
         var added = 0
+        var duplicates = 0
+        var unreadable = 0
         db.beginTransaction()
         try {
             for (r in rows) {
-                if (r.size < 3 || r[0].trim().equals("date", ignoreCase = true)) continue
-                val date = runCatching { LocalDate.parse(r[0].trim()) }.getOrNull() ?: continue
-                if (date.year !in 1900..2200) continue
+                if (r[0].trim().equals("date", ignoreCase = true)) continue
+                val date = runCatching { LocalDate.parse(r[0].trim()) }.getOrNull()
+                val amount = r.getOrNull(2)?.let { Money.parse(it) }
+                if (date == null || date.year !in 1900..2200 || amount == null) {
+                    unreadable++
+                    continue
+                }
                 val time = runCatching { LocalTime.parse(r[1].trim()) }.getOrDefault(LocalTime.NOON)
-                val amount = Money.parse(r[2]) ?: continue
                 val catName = safeTake(unguardCsvCell(r.getOrNull(3).orEmpty()).trim(), MAX_CATEGORY_NAME_LENGTH)
                     .ifEmpty { "อื่นๆ" }
                 val emoji = safeTake(unguardCsvCell(r.getOrNull(4).orEmpty()).trim(), MAX_EMOJI_LENGTH)
@@ -310,6 +328,7 @@ class Repository internal constructor(context: Context, private val helper: Expe
                 }
                 if (left > 0) {
                     unclaimed[key] = left - 1
+                    duplicates++
                     continue
                 }
                 db.insert(
@@ -330,16 +349,16 @@ class Repository internal constructor(context: Context, private val helper: Expe
             db.endTransaction()
         }
         changed()
-        return added
+        return CsvImport(added, duplicates, unreadable)
     }
 
     // ---------- encrypted backup ----------
 
     /**
-     * Writes everything in the database to [out] as a backup file sealed with [password], and returns
-     * the number of expenses in it. Slow (the password is stretched): call it off the main thread.
+     * Everything in the database as a backup file sealed with [password]. Slow (the password is
+     * stretched): call it off the main thread.
      */
-    fun exportBackup(out: OutputStream, password: CharArray, iterations: Int = BackupCrypto.ITERATIONS): Int {
+    fun createBackup(password: CharArray, iterations: Int = BackupCrypto.ITERATIONS): BackupFile {
         val db = helper.writableDatabase
         val content: ByteArray
         val count: Int
@@ -351,20 +370,19 @@ class Repository internal constructor(context: Context, private val helper: Expe
         } finally {
             db.endTransaction()
         }
-        out.write(BackupCrypto.seal(content, password, iterations))
-        out.flush()
-        return count
+        return BackupFile(BackupCrypto.seal(content, password, iterations), count)
     }
 
     /**
      * Opens and checks a backup file without changing anything; [restoreBackup] puts it in place.
-     * Throws BackupCrypto.NotABackupException, NewerFormatException or WrongPasswordException, or
-     * [BackupContentException]. Slow: call it off the main thread.
+     * Throws BackupCrypto.NotABackupException, NewerFormatException or WrongPasswordException,
+     * [BackupContentException], or IOException when the file can't be read. Slow: call it off the
+     * main thread.
      */
     fun readBackup(input: InputStream, password: CharArray): Backup {
         val file = try {
             input.readLimited(MAX_BACKUP_BYTES)
-        } catch (e: java.io.IOException) {
+        } catch (e: TooLargeException) {
             throw BackupCrypto.NotABackupException()
         }
         return Backup.parse(BackupCrypto.open(file, password))
@@ -428,17 +446,4 @@ class Repository internal constructor(context: Context, private val helper: Expe
             context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit().clear().commit()
         }
     }
-}
-
-/** Reads the whole stream as UTF-8, refusing anything larger than [maxBytes] instead of running out of memory. */
-private fun InputStream.readTextLimited(maxBytes: Int): String {
-    val out = ByteArrayOutputStream()
-    val buffer = ByteArray(8192)
-    while (true) {
-        val n = read(buffer)
-        if (n < 0) break
-        out.write(buffer, 0, n)
-        require(out.size() <= maxBytes) { "ไฟล์ใหญ่เกินไป (สูงสุด ${maxBytes / 1_000_000} MB)" }
-    }
-    return out.toString(Charsets.UTF_8.name())
 }

@@ -1,6 +1,7 @@
 package com.nwx.expensetracker.ui
 
 import android.net.Uri
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -88,8 +89,8 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
@@ -125,9 +126,7 @@ import com.nwx.expensetracker.data.categoryOf
 import com.nwx.expensetracker.data.toLocalDateTime
 import com.nwx.expensetracker.data.toUtcMillis
 import com.nwx.expensetracker.data.utcToLocalDate
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import java.time.LocalDate
 import kotlin.math.abs
 
@@ -137,6 +136,7 @@ private class PlanCardData(val status: PlanStatus?, val dismissed: Long)
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DashboardScreen(
+    repo: Repository,
     period: Period,
     today: LocalDate,
     listState: LazyListState,
@@ -149,13 +149,10 @@ fun DashboardScreen(
     onNewPlan: () -> Unit,
 ) {
     val context = LocalContext.current
-    val repo = remember { Repository.get(context) }
     val version by repo.changes.collectAsState()
-    val data by produceState<DashboardData?>(null, period, version) {
-        value = withContext(Dispatchers.IO) { repo.dashboard(period) }
-    }
-    val planCard by produceState<PlanCardData?>(null, today, version) {
-        value = withContext(Dispatchers.IO) { PlanCardData(repo.plans.dashboardStatus(today), repo.planCardDismissed) }
+    val data by rememberData<DashboardData?>(null, period, version) { repo.dashboard(period) }
+    val planCard by rememberData<PlanCardData?>(null, today, version) {
+        PlanCardData(repo.plans.dashboardStatus(today), repo.planCardDismissed)
     }
     var filterCategory by remember(period) { mutableStateOf<Long?>(null) }
     var showPicker by remember { mutableStateOf(false) }
@@ -173,17 +170,22 @@ fun DashboardScreen(
         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
         onPeriodChange(period.shift(n))
     }
-    val onDelete: (Expense) -> Unit = { e ->
+    // [onFailed] brings the swiped row back.
+    val onDelete: (Expense, onFailed: () -> Unit) -> Unit = { e, onFailed ->
         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
         scope.launch {
-            withContext(Dispatchers.IO) { repo.deleteExpense(e.id) }
+            if (!trySave { repo.deleteExpense(e.id) }) {
+                onFailed()
+                Toast.makeText(context, DELETE_FAILED, Toast.LENGTH_LONG).show()
+                return@launch
+            }
             val result = snackbar.showSnackbar(
                 message = "ลบ ${Money.format(e.amount)} แล้ว",
                 actionLabel = "เลิกทำ",
                 duration = SnackbarDuration.Short,
             )
-            if (result == SnackbarResult.ActionPerformed) {
-                withContext(Dispatchers.IO) { repo.restoreExpense(e) }
+            if (result == SnackbarResult.ActionPerformed && !trySave { repo.restoreExpense(e) }) {
+                Toast.makeText(context, SAVE_FAILED, Toast.LENGTH_LONG).show()
             }
         }
     }
@@ -201,7 +203,7 @@ fun DashboardScreen(
         floatingActionButton = {
             Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 SmallFloatingActionButton(
-                    onClick = { slipPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+                    onClick = { slipPicker.launchPicker(context, PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
                     containerColor = MaterialTheme.colorScheme.secondaryContainer,
                 ) { Icon(ReceiptIcon, contentDescription = "บันทึกจากรูปสลิป") }
                 ExtendedFloatingActionButton(
@@ -248,7 +250,7 @@ fun DashboardScreen(
                             card = card,
                             onOpen = onPlan,
                             onNewPlan = onNewPlan,
-                            onDismiss = { id -> scope.launch(Dispatchers.IO) { repo.planCardDismissed = id } },
+                            onDismiss = { id -> repo.planCardDismissed = id },
                         )
                     }
                     PeriodTypeSelector(period.type) { type ->
@@ -739,7 +741,7 @@ private fun LazyListScope.transactionList(
     filter: Long?,
     seenRows: MutableSet<Long>,
     onEdit: (Long) -> Unit,
-    onDelete: (Expense) -> Unit,
+    onDelete: (Expense, onFailed: () -> Unit) -> Unit,
     onClearFilter: () -> Unit,
 ) {
     val list = if (filter == null) d.expenses else d.expenses.filter { it.categoryId == filter }
@@ -845,20 +847,25 @@ private fun SwipeableExpenseRow(
     e: Expense,
     d: DashboardData,
     onEdit: (Long) -> Unit,
-    onDelete: (Expense) -> Unit,
+    onDelete: (Expense, onFailed: () -> Unit) -> Unit,
 ) {
     // The swipe state is created once, so read the latest row/callback through updated state.
     val currentExpense by rememberUpdatedState(e)
     val currentOnDelete by rememberUpdatedState(onDelete)
     // confirmValueChange may be called more than once per swipe; delete only once.
     val fired = remember { BooleanArray(1) }
+    // Counts the deletions that failed.
+    var failures by remember { mutableIntStateOf(0) }
     val state = rememberSwipeToDismissBoxState(
         confirmValueChange = { value ->
             when (value) {
                 SwipeToDismissBoxValue.EndToStart -> {
                     if (!fired[0]) {
                         fired[0] = true
-                        currentOnDelete(currentExpense)
+                        currentOnDelete(currentExpense) {
+                            fired[0] = false
+                            failures++
+                        }
                     }
                     true
                 }
@@ -868,8 +875,8 @@ private fun SwipeableExpenseRow(
         },
     )
     // "Undo" re-inserts the row under the same LazyColumn key, which restores its saved
-    // (dismissed) swipe state; bring it back into view.
-    LaunchedEffect(Unit) {
+    // (dismissed) swipe state; bring it back into view. Also after a deletion that failed.
+    LaunchedEffect(failures) {
         if (state.currentValue != SwipeToDismissBoxValue.Settled) state.snapTo(SwipeToDismissBoxValue.Settled)
     }
     SwipeToDismissBox(

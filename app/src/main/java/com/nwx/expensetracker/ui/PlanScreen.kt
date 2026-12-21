@@ -62,9 +62,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -94,9 +94,7 @@ import com.nwx.expensetracker.data.toLocalDateTime
 import com.nwx.expensetracker.data.toMillis
 import com.nwx.expensetracker.data.toUtcMillis
 import com.nwx.expensetracker.data.utcToLocalDate
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.LocalTime
@@ -329,6 +327,7 @@ private class PlanScreenData(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PlanScreen(
+    repo: Repository,
     planId: Long?,
     today: LocalDate,
     onBack: () -> Unit,
@@ -337,22 +336,19 @@ fun PlanScreen(
     onOpenPlan: (Long) -> Unit,
 ) {
     val context = LocalContext.current
-    val repo = remember { Repository.get(context) }
     val scope = rememberCoroutineScope()
     val version by repo.changes.collectAsState()
-    val data by produceState<PlanScreenData?>(null, planId, today, version) {
-        value = withContext(Dispatchers.IO) {
-            val all = repo.plans.allPlans()
-            val plan = if (planId != null) all.firstOrNull { it.id == planId } else all.firstOrNull { today in it } ?: all.firstOrNull()
-            PlanScreenData(
-                status = plan?.let { repo.plans.status(it, today) },
-                isLatest = plan != null && plan.id == all.first().id,
-                history = if (planId != null) emptyList() else all
-                    .filter { it.id != plan?.id && it.end.isBefore(today) }
-                    .take(12)
-                    .map { repo.plans.status(it, today) },
-            )
-        }
+    val data by rememberData<PlanScreenData?>(null, planId, today, version) {
+        val all = repo.plans.allPlans()
+        val plan = if (planId != null) all.firstOrNull { it.id == planId } else all.firstOrNull { today in it } ?: all.firstOrNull()
+        PlanScreenData(
+            status = plan?.let { repo.plans.status(it, today) },
+            isLatest = plan != null && plan.id == all.first().id,
+            history = if (planId != null) emptyList() else all
+                .filter { it.id != plan?.id && it.end.isBefore(today) }
+                .take(12)
+                .map { repo.plans.status(it, today) },
+        )
     }
     var menu by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
@@ -428,8 +424,8 @@ fun PlanScreen(
                 addingIncome = false
                 val time = LocalDateTime.of(date, if (date == today) LocalTime.now() else LocalTime.NOON).toMillis()
                 scope.launch {
-                    withContext(Dispatchers.IO) { repo.plans.saveIncome(Income(amount = amount, time = time, note = note)) }
-                    Toast.makeText(context, "บันทึกเงินเข้า ${Money.format(amount)} แล้ว", Toast.LENGTH_SHORT).show()
+                    val saved = trySave { repo.plans.saveIncome(Income(amount = amount, time = time, note = note)) }
+                    Toast.makeText(context, if (saved) "บันทึกเงินเข้า ${Money.format(amount)} แล้ว" else SAVE_FAILED, Toast.LENGTH_SHORT).show()
                 }
             },
         )
@@ -443,7 +439,9 @@ fun PlanScreen(
             confirmButton = {
                 TextButton(onClick = {
                     deletingIncome = null
-                    scope.launch(Dispatchers.IO) { repo.plans.deleteIncome(income.id) }
+                    scope.launch {
+                        if (!trySave { repo.plans.deleteIncome(income.id) }) Toast.makeText(context, DELETE_FAILED, Toast.LENGTH_LONG).show()
+                    }
                 }) { Text("ลบ", color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = { TextButton(onClick = { deletingIncome = null }) { Text("ยกเลิก") } },
@@ -459,8 +457,11 @@ fun PlanScreen(
                 TextButton(onClick = {
                     confirmDelete = false
                     scope.launch {
-                        withContext(Dispatchers.IO) { repo.plans.delete(status.plan.id) }
-                        onBack()
+                        if (trySave { repo.plans.delete(status.plan.id) }) {
+                            onBack()
+                        } else {
+                            Toast.makeText(context, DELETE_FAILED, Toast.LENGTH_LONG).show()
+                        }
                     }
                 }) { Text("ลบ", color = MaterialTheme.colorScheme.error) }
             },
@@ -744,8 +745,8 @@ private fun IncomeDialog(
     onDismiss: () -> Unit,
     onSave: (amount: Long, date: LocalDate, note: String) -> Unit,
 ) {
-    var amountText by remember { mutableStateOf("") }
-    var note by remember { mutableStateOf("") }
+    var amountText by rememberSaveable { mutableStateOf("") }
+    var note by rememberSaveable { mutableStateOf("") }
     var date by remember { mutableStateOf(to) }
     var picking by remember { mutableStateOf(false) }
     val amount = Money.parse(amountText)

@@ -1,6 +1,7 @@
 package com.nwx.expensetracker
 
 import android.content.Context
+import android.database.sqlite.SQLiteException
 import android.util.Log
 import com.nwx.expensetracker.data.Repository
 import com.nwx.expensetracker.data.SecureDatabase
@@ -40,7 +41,25 @@ internal object AppData {
         if (_state.value == State.Ready || job?.isActive == true) return
         val app = context.applicationContext
         _state.value = State.Opening
-        job = AppScope.launch { _state.value = withContext(Dispatchers.IO) { tryOpen(app) } }
+        job = AppScope.launch {
+            _state.value = withContext(Dispatchers.IO) {
+                Repository.close() // after readFailed it is still open; start afresh
+                tryOpen(app)
+            }
+        }
+    }
+
+    /**
+     * A screen couldn't read from the database. If the database is what failed, the problem screen
+     * takes over. False for anything else: that is a bug, not lost data. Call it on the main thread.
+     */
+    fun readFailed(e: Exception): Boolean {
+        // "Delete all data" closes the database while the screens that are leaving may still read it.
+        if (_state.value != State.Ready) return true
+        if (e !is SQLiteException) return false
+        Log.w("AppData", "Couldn't read the data: ${e.javaClass.simpleName}")
+        _state.value = State.Problem(SecureDatabase.Problem.CANNOT_OPEN)
+        return true
     }
 
     /**
@@ -72,5 +91,8 @@ internal object AppData {
         // E.g. the Keystore failing to make a key. Only the kind of error: never anything from the data.
         Log.w("AppData", "Couldn't open the data: ${e.javaClass.simpleName}")
         State.Problem(null)
+    } catch (e: LinkageError) {
+        Log.w("AppData", "Couldn't load SQLCipher: ${e.javaClass.simpleName}")
+        State.Problem(SecureDatabase.Problem.APP_DAMAGED)
     }
 }

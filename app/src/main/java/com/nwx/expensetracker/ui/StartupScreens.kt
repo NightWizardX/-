@@ -73,6 +73,8 @@ internal fun DataProblemScreen(problem: SecureDatabase.Problem?, onRetry: () -> 
             "ไม่พบกุญแจเข้ารหัส" to "มีไฟล์ข้อมูลที่เข้ารหัสอยู่ แต่ไม่พบกุญแจที่ใช้เปิด"
         SecureDatabase.Problem.CANNOT_OPEN ->
             "เปิดไฟล์ข้อมูลไม่ได้" to "ไฟล์ข้อมูลอาจเสียหาย หรือกุญแจที่มีเปิดไฟล์นี้ไม่ได้"
+        SecureDatabase.Problem.APP_DAMAGED ->
+            "แอปติดตั้งไม่สมบูรณ์" to "ส่วนของแอปที่ใช้เปิดข้อมูลโหลดไม่ขึ้น ข้อมูลของคุณไม่ได้เสียหาย"
         null ->
             "เปิดข้อมูลไม่สำเร็จ" to "เกิดข้อผิดพลาดที่ไม่คาดคิด ลองอีกครั้ง หรือรีสตาร์ทเครื่องแล้วเปิดแอปใหม่"
     }
@@ -88,19 +90,27 @@ internal fun DataProblemScreen(problem: SecureDatabase.Problem?, onRetry: () -> 
             Icon(Icons.Filled.Warning, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(40.dp))
             Text(title, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
             Text(cause, style = MaterialTheme.typography.bodyLarge)
+            // A broken installation is mended by installing again; deleting the data would only lose it.
+            val canStartOver = problem != SecureDatabase.Problem.APP_DAMAGED
             Text(
-                "แอปยังไม่ได้ลบหรือแก้อะไร ลองอีกครั้งก่อน ถ้ายังเปิดไม่ได้ ทางเดียวที่จะใช้แอปต่อได้คือลบข้อมูลทั้งหมดแล้วเริ่มใหม่ " +
-                    "จากนั้นกู้ข้อมูลจากไฟล์สำรองแบบเข้ารหัส ถ้าเคยสร้างไว้ (ตั้งค่า > กู้จากไฟล์สำรอง)",
+                if (canStartOver) {
+                    "แอปยังไม่ได้ลบหรือแก้อะไร ลองอีกครั้งก่อน ถ้ายังเปิดไม่ได้ ทางเดียวที่จะใช้แอปต่อได้คือลบข้อมูลทั้งหมดแล้วเริ่มใหม่ " +
+                        "จากนั้นกู้ข้อมูลจากไฟล์สำรองแบบเข้ารหัส ถ้าเคยสร้างไว้ (ตั้งค่า > กู้จากไฟล์สำรอง)"
+                } else {
+                    "ติดตั้งไฟล์ APK ของแอปนี้ทับอีกครั้ง โดยไม่ต้องถอนแอปเดิม ถ้าถอนแอป ข้อมูลจะถูกลบไปด้วย"
+                },
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Button(onClick = onRetry, modifier = Modifier.fillMaxWidth()) { Text("ลองอีกครั้ง") }
-            OutlinedButton(
-                onClick = { confirmDelete = true },
-                colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.error),
-                modifier = Modifier.fillMaxWidth(),
-            ) { Text("ลบข้อมูลทั้งหมดแล้วเริ่มใหม่") }
+            if (canStartOver) {
+                OutlinedButton(
+                    onClick = { confirmDelete = true },
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.error),
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("ลบข้อมูลทั้งหมดแล้วเริ่มใหม่") }
+            }
         }
     }
 

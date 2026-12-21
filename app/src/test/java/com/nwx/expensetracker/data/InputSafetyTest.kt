@@ -1,5 +1,6 @@
 package com.nwx.expensetracker.data
 
+import com.nwx.expensetracker.ui.moneyInput
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -18,6 +19,17 @@ class InputSafetyTest {
         assertNull(Money.parse("1e3"))
         assertNull(Money.parse("."))
         assertNull(Money.parse(""))
+    }
+
+    @Test
+    fun digitsOfAnyKeyboardAreAccepted() {
+        assertEquals(123_450L, Money.parse("๑,๒๓๔.๕"))
+        assertEquals(1_200L, Money.parse("１２")) // full width, from a Japanese keyboard
+        assertEquals("1234.5", moneyInput("๑๒๓๔.๕"))
+        assertEquals("1234.50", moneyInput("฿1,234.50")) // pasted
+        assertNull(moneyInput("1.2.3"))
+        assertNull(moneyInput("1.234"))
+        assertNull(moneyInput("1234567890123"))
     }
 
     @Test

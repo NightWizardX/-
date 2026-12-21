@@ -57,7 +57,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.Saver
@@ -93,11 +92,9 @@ import com.nwx.expensetracker.data.toMillis
 import com.nwx.expensetracker.data.toUtcMillis
 import com.nwx.expensetracker.data.utcToLocalDate
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.LocalTime
@@ -136,9 +133,15 @@ private class BudgetChoices(val hasPlan: Boolean, val planBills: List<Bill>, val
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
-fun EditExpenseScreen(expenseId: Long?, defaultDate: LocalDate, slipUri: String?, today: LocalDate, onDone: () -> Unit) {
+fun EditExpenseScreen(
+    repo: Repository,
+    expenseId: Long?,
+    defaultDate: LocalDate,
+    slipUri: String?,
+    today: LocalDate,
+    onDone: () -> Unit,
+) {
     val context = LocalContext.current
-    val repo = remember { Repository.get(context) }
     val scope = rememberCoroutineScope()
     val isNew = expenseId == null
 
@@ -169,28 +172,22 @@ fun EditExpenseScreen(expenseId: Long?, defaultDate: LocalDate, slipUri: String?
     var reading by remember { mutableStateOf<Job?>(null) }
     var duplicate by remember { mutableStateOf<Expense?>(null) }
 
-    val categories by produceState(emptyList<Category>()) {
-        value = withContext(Dispatchers.IO) { repo.categories() }
-    }
+    val categories by rememberData<List<Category>?>(null) { repo.categories() }
     val version by repo.changes.collectAsState()
     val expenseDate = dateTime.toLocalDate()
-    val budget by produceState<BudgetChoices?>(null, expenseDate, version) {
-        value = withContext(Dispatchers.IO) {
-            val plan = repo.plans.planOn(expenseDate)
-            BudgetChoices(plan != null, plan?.let { p -> repo.plans.planBills(p.id).map { it.first } }.orEmpty(), repo.plans.allBills())
-        }
+    val budget by rememberData<BudgetChoices?>(null, expenseDate, version) {
+        val plan = repo.plans.planOn(expenseDate)
+        BudgetChoices(plan != null, plan?.let { p -> repo.plans.planBills(p.id).map { it.first } }.orEmpty(), repo.plans.allBills())
     }
     // The expense as it is saved now, so the budget warning replaces it instead of counting it twice.
-    val original by produceState<Expense?>(null, expenseId) {
-        if (expenseId != null) value = withContext(Dispatchers.IO) { repo.expense(expenseId) }
-    }
+    val original by rememberData<Expense?>(null, expenseId) { expenseId?.let { repo.expense(it) } }
     val amountFocus = remember { FocusRequester() }
 
     LaunchedEffect(expenseId) {
         if (expenseId != null) {
             // Already loaded means the form was restored with the user's unsaved edits; keep them.
             if (loaded) return@LaunchedEffect
-            val e = withContext(Dispatchers.IO) { repo.expense(expenseId) }
+            val e = readData { repo.expense(expenseId) }
             if (e == null) {
                 Toast.makeText(context, "ไม่พบรายการนี้แล้ว", Toast.LENGTH_SHORT).show()
                 onDone()
@@ -210,10 +207,10 @@ fun EditExpenseScreen(expenseId: Long?, defaultDate: LocalDate, slipUri: String?
     }
     // Default to the most recently used category for new entries.
     LaunchedEffect(categories) {
-        if (isNew && categories.isNotEmpty() && categories.none { it.id == categoryId && !it.hidden }) {
+        val shown = categories.orEmpty().filter { !it.hidden }
+        if (isNew && shown.isNotEmpty() && shown.none { it.id == categoryId }) {
             val last = repo.lastCategoryId
-            categoryId = categories.firstOrNull { it.id == last && !it.hidden }?.id
-                ?: categories.firstOrNull { !it.hidden }?.id ?: 0L
+            categoryId = (shown.firstOrNull { it.id == last } ?: shown.first()).id
         }
     }
 
@@ -232,14 +229,14 @@ fun EditExpenseScreen(expenseId: Long?, defaultDate: LocalDate, slipUri: String?
         slipNote = slipText
         // Same memo (or receiver) as an earlier expense? Use that expense's category again. Otherwise
         // a memo naming a category ("ค่าเดินทาง" → เดินทาง) picks it.
-        val earlier = withContext(Dispatchers.IO) { listOfNotNull(info.memo, info.receiver).firstNotNullOfOrNull { repo.categoryForNote(it) } }
-        val named = info.memo?.let { m -> categories.firstOrNull { !it.hidden && it.name.length >= 2 && it.name in m }?.id }
+        val earlier = readData { listOfNotNull(info.memo, info.receiver).firstNotNullOfOrNull { repo.categoryForNote(it) } }
+        val named = info.memo?.let { m -> categories.orEmpty().firstOrNull { !it.hidden && it.name.length >= 2 && it.name in m }?.id }
         (earlier ?: named)?.let { categoryId = it }
         // A slip that pays one of the plan's unpaid bills (its name is in the slip, or it is the only
         // bill of exactly this amount) is marked as paying it; the chip shows it and can undo it.
         if (billId == null && !excluded) {
             val date = dateTime.toLocalDate()
-            val bill = withContext(Dispatchers.IO) {
+            val bill = readData {
                 repo.plans.planOn(date)?.let { plan ->
                     PlanMath.suggestBill(repo.plans.status(plan, date).bills, info.amount, listOfNotNull(info.memo, info.receiver))
                 }
@@ -273,7 +270,7 @@ fun EditExpenseScreen(expenseId: Long?, defaultDate: LocalDate, slipUri: String?
     val slipPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         uri?.let { readSlip(it) }
     }
-    fun pickSlip() = slipPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+    fun pickSlip() = slipPicker.launchPicker(context, PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
 
     LaunchedEffect(Unit) {
         if (!slipUriRead && slipUri != null) readSlip(Uri.parse(slipUri))
@@ -281,7 +278,7 @@ fun EditExpenseScreen(expenseId: Long?, defaultDate: LocalDate, slipUri: String?
     // Warn when the slip seems to be recorded already (same amount within two minutes).
     LaunchedEffect(slip, amountText, dateTime) {
         val amount = Money.parse(amountText)
-        duplicate = if (slip == null || amount == null) null else withContext(Dispatchers.IO) {
+        duplicate = if (slip == null || amount == null) null else readData {
             repo.similarExpense(amount, dateTime.toMillis(), expenseId ?: 0L)
         }
     }
@@ -304,7 +301,7 @@ fun EditExpenseScreen(expenseId: Long?, defaultDate: LocalDate, slipUri: String?
             billId = billId,
             excluded = excluded,
         )
-        impact = withContext(Dispatchers.IO) { repo.plans.impact(today, original, draft) }
+        impact = readData { repo.plans.impact(today, original, draft) }
     }
 
     fun save() {
@@ -329,12 +326,17 @@ fun EditExpenseScreen(expenseId: Long?, defaultDate: LocalDate, slipUri: String?
         )
         saving = true
         scope.launch {
-            withContext(Dispatchers.IO) {
+            val saved = trySave {
                 repo.saveExpense(expense)
                 repo.lastCategoryId = expense.categoryId
             }
-            Toast.makeText(context, "บันทึก ${Money.format(amount)} แล้ว", Toast.LENGTH_SHORT).show()
-            onDone()
+            if (saved) {
+                Toast.makeText(context, "บันทึก ${Money.format(amount)} แล้ว", Toast.LENGTH_SHORT).show()
+                onDone()
+            } else {
+                saving = false // the form stays as it is, to try again
+                Toast.makeText(context, SAVE_FAILED, Toast.LENGTH_LONG).show()
+            }
         }
     }
 
@@ -427,11 +429,19 @@ fun EditExpenseScreen(expenseId: Long?, defaultDate: LocalDate, slipUri: String?
             }
 
             Text("หมวดหมู่", style = MaterialTheme.typography.titleSmall)
+            val choosable = categories?.filter { !it.hidden || it.id == categoryId }
+            if (choosable?.isEmpty() == true) {
+                Text(
+                    "ไม่มีหมวดหมู่ให้เลือก เพิ่มหรือเลิกซ่อนได้ที่ ตั้งค่า > จัดการหมวดหมู่",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                categories.filter { !it.hidden || it.id == categoryId }.forEach { cat ->
+                choosable.orEmpty().forEach { cat ->
                     FilterChip(
                         selected = cat.id == categoryId,
                         onClick = { categoryId = cat.id },
@@ -560,8 +570,11 @@ fun EditExpenseScreen(expenseId: Long?, defaultDate: LocalDate, slipUri: String?
                 TextButton(onClick = {
                     confirmDelete = false
                     scope.launch {
-                        withContext(Dispatchers.IO) { repo.deleteExpense(expenseId) }
-                        onDone()
+                        if (trySave { repo.deleteExpense(expenseId) }) {
+                            onDone()
+                        } else {
+                            Toast.makeText(context, DELETE_FAILED, Toast.LENGTH_LONG).show()
+                        }
                     }
                 }) { Text("ลบ", color = MaterialTheme.colorScheme.error) }
             },

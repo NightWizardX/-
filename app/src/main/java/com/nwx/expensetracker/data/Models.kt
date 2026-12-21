@@ -23,6 +23,15 @@ data class Category(
     val fixed: Boolean = false,
 )
 
+/** What an import did with the rows of a CSV file (its heading doesn't count). */
+data class CsvImport(
+    val added: Int,
+    /** Recorded already, so skipped. */
+    val duplicates: Int,
+    /** Without a date and an amount the app can read, so left out. */
+    val unreadable: Int,
+)
+
 val CATEGORY_COLORS: List<Int> = listOf(
     0xFFEF5350, 0xFFFF7043, 0xFFFFA726, 0xFFFFCA28, 0xFF9CCC65, 0xFF66BB6A,
     0xFF26A69A, 0xFF26C6DA, 0xFF42A5F5, 0xFF5C6BC0, 0xFF7E57C2, 0xFFAB47BC,

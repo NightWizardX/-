@@ -36,6 +36,9 @@ internal object SecureDatabase {
 
         /** The key doesn't open the database, or the file is damaged. */
         CANNOT_OPEN,
+
+        /** The app's own SQLCipher library doesn't load: a broken installation. The data is not the problem. */
+        APP_DAMAGED,
     }
 
     class OpenException(val problem: Problem, cause: Throwable?) : Exception(problem.name, cause)

@@ -9,7 +9,6 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.ByteArrayInputStream
-import java.io.ByteArrayOutputStream
 
 /** Backup files made on one phone open on another: Android's crypto gives the same keys as the JVM's. */
 @RunWith(AndroidJUnit4::class)
@@ -46,14 +45,13 @@ class BackupDeviceTest {
         repo.monthlyBudget = 1_200_000
         val expenses = repo.allExpenses()
 
-        val file = ByteArrayOutputStream()
         val started = SystemClock.elapsedRealtime()
-        repo.exportBackup(file, password.toCharArray()) // the real 600,000 rounds
+        val file = repo.createBackup(password.toCharArray()).bytes // the real 600,000 rounds
         Log.i("BackupDeviceTest", "Sealing a backup took ${SystemClock.elapsedRealtime() - started} ms")
 
         Repository.deleteEverything(context)
         val fresh = Repository.open(context)
-        fresh.restoreBackup(fresh.readBackup(ByteArrayInputStream(file.toByteArray()), password.toCharArray()))
+        fresh.restoreBackup(fresh.readBackup(ByteArrayInputStream(file), password.toCharArray()))
         assertEquals(expenses, fresh.allExpenses())
         assertEquals(1_200_000L, fresh.monthlyBudget)
     }

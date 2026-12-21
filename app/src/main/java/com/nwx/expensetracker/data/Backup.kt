@@ -253,10 +253,15 @@ class Backup internal constructor(
     }
 }
 
+/** A finished backup file, ready to be written somewhere. */
+class BackupFile internal constructor(val bytes: ByteArray, val expenseCount: Int)
+
 /** A backup that opened with its password but can't be restored by this version of the app. */
 class BackupContentException(message: String, cause: Throwable? = null, val newer: Boolean = false) : Exception(message, cause)
 
-/** Reads at most [max] bytes, failing instead of running out of memory on a bigger stream. */
+class TooLargeException(val maxBytes: Int) : IOException("larger than $maxBytes bytes")
+
+/** Reads at most [max] bytes, failing with [TooLargeException] instead of running out of memory on a bigger stream. */
 internal fun InputStream.readLimited(max: Int): ByteArray {
     val out = ByteArrayOutputStream()
     val buffer = ByteArray(64 * 1024)
@@ -264,7 +269,7 @@ internal fun InputStream.readLimited(max: Int): ByteArray {
         val n = read(buffer)
         if (n < 0) break
         out.write(buffer, 0, n)
-        if (out.size() > max) throw IOException("larger than $max bytes")
+        if (out.size() > max) throw TooLargeException(max)
     }
     return out.toByteArray()
 }

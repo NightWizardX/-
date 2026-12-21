@@ -42,10 +42,24 @@ internal class ExpenseDb(context: Context, name: String?, factory: SupportSQLite
         SupportSQLiteOpenHelper.Configuration.builder(context).name(name).callback(Callback()).build()
     )
 
-    val readableDatabase: SupportSQLiteDatabase get() = helper.readableDatabase
-    val writableDatabase: SupportSQLiteDatabase get() = helper.writableDatabase
+    private var closed = false
 
-    fun close() = helper.close()
+    val readableDatabase: SupportSQLiteDatabase get() = opened { helper.readableDatabase }
+    val writableDatabase: SupportSQLiteDatabase get() = opened { helper.writableDatabase }
+
+    /**
+     * For good. The open helper would open the file again for a straggler, such as a screen still
+     * reading while "delete all data" runs, and so make a new file under the deleted key.
+     */
+    fun close() = synchronized(this) {
+        closed = true
+        helper.close()
+    }
+
+    private inline fun opened(database: () -> SupportSQLiteDatabase): SupportSQLiteDatabase = synchronized(this) {
+        check(!closed) { "The database has been closed" }
+        database()
+    }
 
     internal fun legacyMonthlyBudget(): Long = prefs.getLong(LEGACY_BUDGET_KEY, 0L)
 

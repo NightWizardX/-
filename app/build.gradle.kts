@@ -81,7 +81,10 @@ android {
     // The device tests (src/androidTest: SQLCipher, the Keystore, encrypting an old database) run
     // on this emulator, which Gradle downloads and starts itself: gradle api34DebugAndroidTest
     testOptions {
-        unitTests { isIncludeAndroidResources = true }
+        unitTests {
+            isIncludeAndroidResources = true
+            all { it.maxParallelForks = (Runtime.getRuntime().availableProcessors() / 2).coerceAtLeast(1) }
+        }
         managedDevices {
             localDevices {
                 create("api34") {

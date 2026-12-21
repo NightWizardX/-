@@ -1,8 +1,6 @@
 package com.nwx.expensetracker.ui
 
-import android.content.Context
 import android.net.Uri
-import android.provider.DocumentsContract
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -58,10 +56,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -84,24 +82,27 @@ import com.nwx.expensetracker.data.BackupContentException
 import com.nwx.expensetracker.data.BackupCrypto
 import com.nwx.expensetracker.data.CATEGORY_COLORS
 import com.nwx.expensetracker.data.Category
+import com.nwx.expensetracker.data.CsvImport
+import com.nwx.expensetracker.data.Documents
 import com.nwx.expensetracker.data.MAX_CATEGORY_NAME_LENGTH
 import com.nwx.expensetracker.data.MAX_EMOJI_LENGTH
 import com.nwx.expensetracker.data.Money
 import com.nwx.expensetracker.data.Repository
 import com.nwx.expensetracker.data.TIME_FORMAT
 import com.nwx.expensetracker.data.ThaiDate
+import com.nwx.expensetracker.data.TooLargeException
 import com.nwx.expensetracker.data.safeTake
 import com.nwx.expensetracker.security.AppLock
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.FileNotFoundException
-import java.io.IOException
+import java.io.ByteArrayOutputStream
 import java.time.LocalDate
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(
+    repo: Repository,
     lock: AppLock,
     onBack: () -> Unit,
     onCategories: () -> Unit,
@@ -111,12 +112,24 @@ fun SettingsScreen(
 ) {
     val context = LocalContext.current
     val app = context.applicationContext
-    val repo = remember { Repository.get(context) }
+    val version by repo.changes.collectAsState()
+    val lastBackup = remember(version) { repo.lastBackup }
     val lockVersion by lock.changes.collectAsState()
     val lockEnabled = remember(lockVersion) { lock.enabled }
     val reauth = rememberReauth(lock)
     val scope = rememberCoroutineScope()
-    var budgetText by remember { mutableStateOf(repo.monthlyBudget.takeIf { it > 0 }?.let { Money.input(it) } ?: "") }
+    val savedBudget by rememberData<Long?>(null, version) { repo.monthlyBudget }
+    var budgetText by rememberSaveable { mutableStateOf("") }
+
+    /** The saved budget that [budgetText] was filled from: filling it again would undo what the user has typed since. */
+    var budgetShown by rememberSaveable { mutableStateOf<Long?>(null) }
+    LaunchedEffect(savedBudget) {
+        val saved = savedBudget
+        if (saved != null && saved != budgetShown) {
+            budgetText = if (saved > 0) Money.input(saved) else ""
+            budgetShown = saved
+        }
+    }
 
     // Saved, not just remembered: the app may lock, or Android may close it, while a file picker is open.
     /** A new, still empty backup file, waiting for its password. */
@@ -142,9 +155,12 @@ fun SettingsScreen(
         AppScope.launch {
             val msg = withContext(Dispatchers.IO) {
                 runCatching {
-                    // "wt" truncates: overwriting a longer file must not leave its old tail behind.
-                    app.contentResolver.openOutputStream(uri, "wt")?.use { repo.exportCsv(it) } ?: 0
-                }.fold({ "ส่งออก $it รายการเรียบร้อย" }, { "ส่งออกไม่สำเร็จ: ${it.message}" })
+                    val csv = ByteArrayOutputStream()
+                    val count = repo.exportCsv(csv)
+                    Documents.write(app, uri, csv.toByteArray())
+                    count
+                }.onFailure { Documents.deleteIfEmpty(app, uri) }
+                    .fold({ "ส่งออก $it รายการเรียบร้อย" }, { "ส่งออกไม่สำเร็จ เขียนไฟล์ไม่ได้ ลองเลือกที่เก็บอื่น" })
             }
             toast(msg)
         }
@@ -153,9 +169,13 @@ fun SettingsScreen(
         if (uri == null) return@rememberLauncherForActivityResult
         AppScope.launch {
             val msg = withContext(Dispatchers.IO) {
-                runCatching {
-                    app.contentResolver.openInputStream(uri)?.use { repo.importCsv(it) } ?: 0
-                }.fold({ "นำเข้า $it รายการใหม่เรียบร้อย" }, { "นำเข้าไม่สำเร็จ: ${it.message}" })
+                runCatching { Documents.open(app, uri).use { repo.importCsv(it) } }.fold(::importResult) { e ->
+                    if (e is TooLargeException) {
+                        "ไฟล์ใหญ่เกินไป (สูงสุด ${e.maxBytes / 1_000_000} MB) จึงไม่ได้นำเข้า"
+                    } else {
+                        "นำเข้าไม่สำเร็จ ข้อมูลเดิมยังอยู่ครบ ลองอีกครั้ง"
+                    }
+                }
             }
             toast(msg)
         }
@@ -202,7 +222,7 @@ fun SettingsScreen(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     OutlinedTextField(
                         value = budgetText,
-                        onValueChange = { v -> budgetText = v.filter { it.isDigit() || it == '.' } },
+                        onValueChange = { v -> moneyInput(v)?.let { budgetText = it } },
                         prefix = { Text("฿ ") },
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
@@ -217,12 +237,14 @@ fun SettingsScreen(
                             return@IconButton
                         }
                         val v = parsed ?: 0L
-                        scope.launch(Dispatchers.IO) { repo.monthlyBudget = v }
-                        Toast.makeText(
-                            context,
-                            if (v > 0) "ตั้งงบ ${Money.format(v)}/เดือน แล้ว" else "ปิดการใช้งบประมาณแล้ว",
-                            Toast.LENGTH_SHORT,
-                        ).show()
+                        scope.launch {
+                            val message = when {
+                                !trySave { repo.monthlyBudget = v } -> SAVE_FAILED
+                                v > 0 -> "ตั้งงบ ${Money.format(v)}/เดือน แล้ว"
+                                else -> "ปิดการใช้งบประมาณแล้ว"
+                            }
+                            Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+                        }
                     }) { Icon(Icons.Filled.Check, contentDescription = "บันทึกงบ") }
                 }
             }
@@ -242,17 +264,20 @@ fun SettingsScreen(
                 "ไฟล์สำรองแบบเข้ารหัส",
                 "ข้อมูลอยู่ในเครื่องนี้เท่านั้น และไม่ถูกสำรองขึ้นคลาวด์อัตโนมัติ สร้างไฟล์สำรองเก็บไว้เป็นระยะ " +
                     "(เช่นใน Google Drive) ไฟล์มีทุกอย่าง ทั้งรายจ่าย แผน บิล เงินเข้า หมวดหมู่ และเข้ารหัสด้วยรหัสผ่านที่คุณตั้ง " +
-                    "ใช้ย้ายไปเครื่องใหม่หรือกู้ข้อมูลได้",
+                    "ใช้ย้ายไปเครื่องใหม่หรือกู้ข้อมูลได้\n\n" +
+                    (lastBackup?.let { "สร้างไฟล์สำรองล่าสุดเมื่อ ${ThaiDate.long(it)}" } ?: "ยังไม่เคยสร้างไฟล์สำรองในเครื่องนี้"),
             ) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(
                         onClick = {
-                            reauth("ใส่ PIN ก่อนสร้างไฟล์สำรอง") { backupLauncher.launch("expenses-${LocalDate.now()}.$BACKUP_EXTENSION") }
+                            reauth("ใส่ PIN ก่อนสร้างไฟล์สำรอง") {
+                                backupLauncher.launchPicker(context, "expenses-${LocalDate.now()}.$BACKUP_EXTENSION")
+                            }
                         },
                         modifier = Modifier.weight(1f),
                     ) { Text("สร้างไฟล์สำรอง") }
                     OutlinedButton(
-                        onClick = { restoreLauncher.launch(arrayOf("*/*")) },
+                        onClick = { restoreLauncher.launchPicker(context, arrayOf("*/*")) },
                         modifier = Modifier.weight(1f),
                     ) { Text("กู้จากไฟล์สำรอง") }
                 }
@@ -269,7 +294,12 @@ fun SettingsScreen(
                         modifier = Modifier.weight(1f),
                     ) { Text("ส่งออก CSV") }
                     OutlinedButton(
-                        onClick = { importLauncher.launch(arrayOf("text/*", "application/csv", "application/vnd.ms-excel", "application/octet-stream")) },
+                        onClick = {
+                            importLauncher.launchPicker(
+                                context,
+                                arrayOf("text/*", "application/csv", "application/vnd.ms-excel", "application/octet-stream"),
+                            )
+                        },
                         modifier = Modifier.weight(1f),
                     ) { Text("นำเข้า CSV") }
                 }
@@ -300,29 +330,36 @@ fun SettingsScreen(
                 creating = true,
                 error = null,
                 onConfirm = { password ->
+                    // The file is no longer waiting: this dialog must not come back for it after the app
+                    // has been locked or closed, by which time the backup may be in it.
+                    backupTarget = null
                     working = "กำลังสร้างไฟล์สำรอง…"
                     AppScope.launch {
-                        val result = withContext(Dispatchers.IO) {
+                        var expenses = 0
+                        val written = withContext(Dispatchers.IO) {
                             runCatching {
-                                app.contentResolver.openOutputStream(target, "wt")?.use { repo.exportBackup(it, password) }
-                                    ?: throw IOException("can't write the file")
-                            }.onFailure { deleteDocument(app, target) } // a half-written file would only fail to open later
+                                // Ready before the file is touched: it may be an older backup that the user is replacing.
+                                val backup = repo.createBackup(password)
+                                expenses = backup.expenseCount
+                                Documents.write(app, target, backup.bytes).also { repo.lastBackup = LocalDate.now() }
+                            }.onFailure { Documents.deleteIfEmpty(app, target) }
                         }
                         password.fill('\u0000')
                         working = null
-                        backupTarget = null
                         toast(
-                            result.fold(
-                                { "สร้างไฟล์สำรองแล้ว (รายจ่าย $it รายการ) จำรหัสผ่านไว้ให้ดี ลืมแล้วเปิดไฟล์ไม่ได้" },
-                                { "สร้างไฟล์สำรองไม่สำเร็จ" },
-                            )
+                            when (written.getOrNull()) {
+                                true -> "สร้างไฟล์สำรองแล้ว (รายจ่าย $expenses รายการ) จำรหัสผ่านไว้ให้ดี ลืมแล้วเปิดไฟล์ไม่ได้"
+                                false -> "สร้างไฟล์สำรองแล้ว (รายจ่าย $expenses รายการ) แต่ยังอ่านกลับมาตรวจไม่ได้ " +
+                                    "ลองเปิดด้วย \"กู้จากไฟล์สำรอง\" ดูก่อน แอปจะไม่แทนที่ข้อมูลจนกว่าคุณจะยืนยัน"
+                                null -> "สร้างไฟล์สำรองไม่สำเร็จ ลองเลือกที่เก็บอื่น"
+                            }
                         )
                     }
                 },
                 onDismiss = {
                     backupTarget = null
-                    // The picker has already made the file; it would stay empty.
-                    AppScope.launch(Dispatchers.IO) { deleteDocument(app, target) }
+                    // The picker has already made the file; it would stay behind, empty.
+                    AppScope.launch(Dispatchers.IO) { Documents.deleteIfEmpty(app, target) }
                 },
             )
         }
@@ -337,10 +374,7 @@ fun SettingsScreen(
                     passwordError = null
                     AppScope.launch {
                         val result = withContext(Dispatchers.IO) {
-                            runCatching {
-                                app.contentResolver.openInputStream(source)?.use { repo.readBackup(it, password) }
-                                    ?: throw FileNotFoundException()
-                            }
+                            runCatching { Documents.open(app, source).use { repo.readBackup(it, password) } }
                         }
                         password.fill('\u0000')
                         working = null
@@ -413,7 +447,7 @@ fun SettingsScreen(
             confirmButton = {
                 TextButton(onClick = {
                     confirmCsv = false
-                    exportLauncher.launch("expenses-${LocalDate.now()}.csv")
+                    exportLauncher.launchPicker(context, "expenses-${LocalDate.now()}.csv")
                 }) { Text("ส่งออก CSV") }
             },
             dismissButton = { TextButton(onClick = { confirmCsv = false }) { Text("ยกเลิก") } },
@@ -432,9 +466,16 @@ fun SettingsScreen(
 /** File name extension of encrypted backups. */
 private const val BACKUP_EXTENSION = "etbackup"
 
-private fun deleteDocument(context: Context, uri: Uri) {
-    runCatching { DocumentsContract.deleteDocument(context.contentResolver, uri) }
-}
+private fun importResult(r: CsvImport): String =
+    if (r.added == 0 && r.duplicates == 0) {
+        "ไม่พบรายจ่ายที่อ่านได้ในไฟล์นี้ ใช้ไฟล์ CSV ที่ส่งออกจากแอปนี้"
+    } else {
+        listOfNotNull(
+            "นำเข้า ${r.added} รายการใหม่",
+            "ข้ามรายการซ้ำ ${r.duplicates} รายการ".takeIf { r.duplicates > 0 },
+            "อ่านไม่ได้ ${r.unreadable} แถว (วันที่หรือยอดเงินไม่ถูกรูปแบบ)".takeIf { r.unreadable > 0 },
+        ).joinToString(" · ")
+    }
 
 /** What to tell the user when a backup file can't be restored (other than a wrong password). */
 private fun restoreProblem(e: Throwable): String = when {
@@ -564,14 +605,11 @@ internal fun SettingsCard(title: String, subtitle: String, content: @Composable 
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun CategoriesScreen(onBack: () -> Unit) {
+fun CategoriesScreen(repo: Repository, onBack: () -> Unit) {
     val context = LocalContext.current
-    val repo = remember { Repository.get(context) }
     val scope = rememberCoroutineScope()
     val version by repo.changes.collectAsState()
-    val categories by produceState(emptyList<Category>(), version) {
-        value = withContext(Dispatchers.IO) { repo.categories() }
-    }
+    val categories by rememberData(emptyList<Category>(), version) { repo.categories() }
     var editing by remember { mutableStateOf<Category?>(null) }
 
     Scaffold(
@@ -619,17 +657,20 @@ fun CategoriesScreen(onBack: () -> Unit) {
             onDismiss = { editing = null },
             onSave = { updated ->
                 editing = null
-                scope.launch(Dispatchers.IO) { repo.saveCategory(updated) }
+                scope.launch {
+                    if (!trySave { repo.saveCategory(updated) }) Toast.makeText(context, SAVE_FAILED, Toast.LENGTH_LONG).show()
+                }
             },
             onDelete = {
                 editing = null
                 scope.launch {
-                    val deleted = withContext(Dispatchers.IO) { repo.deleteCategory(cat.id) }
-                    Toast.makeText(
-                        context,
-                        if (deleted) "ลบหมวด ${cat.name} แล้ว" else "หมวด ${cat.name} มีรายการอยู่ จึงซ่อนไว้แทนการลบ",
-                        Toast.LENGTH_LONG,
-                    ).show()
+                    var deleted = false
+                    val message = when {
+                        !trySave { deleted = repo.deleteCategory(cat.id) } -> DELETE_FAILED
+                        deleted -> "ลบหมวด ${cat.name} แล้ว"
+                        else -> "หมวด ${cat.name} มีรายการอยู่ จึงซ่อนไว้แทนการลบ"
+                    }
+                    Toast.makeText(context, message, Toast.LENGTH_LONG).show()
                 }
             },
         )

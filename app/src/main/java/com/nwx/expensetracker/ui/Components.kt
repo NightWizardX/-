@@ -114,11 +114,11 @@ private val BackOut = Easing { x ->
 }
 
 /**
- * What a money field keeps while typing: digits and one '.', at most 2 decimals and 12 characters.
- * Null rejects the edit, so the field keeps its previous text.
+ * What a money field keeps while typing: digits (Thai ones become 0-9) and one '.', at most 2
+ * decimals and 12 characters. Null rejects the edit, so the field keeps its previous text.
  */
 internal fun moneyInput(input: String): String? {
-    val cleaned = input.filter { it.isDigit() || it == '.' }
+    val cleaned = Money.plainDigits(input).filter { it in '0'..'9' || it == '.' }
     val parts = cleaned.split('.')
     return if (parts.size <= 2 && (parts.getOrNull(1)?.length ?: 0) <= 2 && cleaned.length <= 12) cleaned else null
 }

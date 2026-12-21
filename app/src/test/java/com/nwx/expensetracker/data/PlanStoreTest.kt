@@ -192,14 +192,14 @@ class PlanStoreTest {
 
         val other = testRepository(context)
         other.plans.save(plan(), listOf(Bill(name = "ค่าเช่า", amount = baht(3_500))))
-        assertEquals(3, other.importCsv(ByteArrayInputStream(out.toByteArray())))
+        assertEquals(CsvImport(added = 3, duplicates = 0, unreadable = 0), other.importCsv(ByteArrayInputStream(out.toByteArray())))
         val imported = other.allExpenses()
         assertEquals(other.plans.activeBills().single().id, imported.first { it.amount == baht(3_500) }.billId)
         assertTrue(imported.first { it.amount == baht(5_000) }.excluded)
         assertNull(imported.first { it.amount == baht(80) }.billId)
         // A file from version 1.0 (no budget column) still imports.
         val old = "date,time,amount,category,emoji,note\n2026-11-30,08:15,45,อาหาร,🍜,โจ๊ก\n"
-        assertEquals(1, other.importCsv(ByteArrayInputStream(old.toByteArray())))
+        assertEquals(CsvImport(added = 1, duplicates = 0, unreadable = 0), other.importCsv(ByteArrayInputStream(old.toByteArray())))
     }
 
     @Test
