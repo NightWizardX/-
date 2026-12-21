@@ -8,10 +8,12 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.security.KeyStoreException
 
 /** The PIN check with the real Keystore HMAC key. */
 @RunWith(AndroidJUnit4::class)
@@ -53,11 +55,15 @@ class AppLockDeviceTest {
 
     @Test
     fun theStoredValueDependsOnTheKeystoreKey() {
-        val first = mac.mac("482915".toByteArray())
+        val pin = "482915".toByteArray()
+        val first = mac.macForNewPin(pin)
         assertEquals(32, first.size)
-        assertTrue(first.contentEquals(mac.mac("482915".toByteArray())))
+        assertTrue(first.contentEquals(mac.mac(pin)))
+        // Setting another PIN keeps a key that works, so the old PIN is good until the new one is saved.
+        assertTrue(first.contentEquals(mac.macForNewPin(pin)))
         // Turning the lock off deletes the key: the old stored value is worth nothing.
         mac.delete()
-        assertNotEquals(first.toList(), mac.mac("482915".toByteArray()).toList())
+        assertThrows(KeyStoreException::class.java) { mac.mac(pin) }
+        assertNotEquals(first.toList(), mac.macForNewPin(pin).toList())
     }
 }

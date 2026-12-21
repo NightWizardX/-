@@ -42,12 +42,14 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.IntentCompat
 import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import com.nwx.expensetracker.data.Period
 import com.nwx.expensetracker.data.PeriodType
 import com.nwx.expensetracker.data.Repository
 import com.nwx.expensetracker.security.AppLock
-import com.nwx.expensetracker.security.Biometrics
-import com.nwx.expensetracker.security.LocalBiometrics
+import com.nwx.expensetracker.security.LocalDeviceAuth
+import com.nwx.expensetracker.security.SystemDeviceAuth
 import com.nwx.expensetracker.ui.AppTheme
 import com.nwx.expensetracker.ui.CategoriesScreen
 import com.nwx.expensetracker.ui.DashboardScreen
@@ -81,7 +83,7 @@ class MainActivity : FragmentActivity() { // BiometricPrompt needs a FragmentAct
         enableEdgeToEdge()
         lock = AppLock.get(this)
         // BiometricPrompt has to be made before the activity starts.
-        val biometrics = Biometrics(this)
+        val deviceAuth = SystemDeviceAuth(this)
         // Recent apps shows the app's icon instead of a picture of the last screen (Android 13+;
         // older versions get FLAG_SECURE while the lock is on, below).
         if (Build.VERSION.SDK_INT >= 33) setRecentsScreenshotEnabled(false)
@@ -91,7 +93,7 @@ class MainActivity : FragmentActivity() { // BiometricPrompt needs a FragmentAct
         AppData.open(this)
         setContent {
             AppTheme {
-                CompositionLocalProvider(LocalBiometrics provides biometrics) {
+                CompositionLocalProvider(LocalDeviceAuth provides deviceAuth) {
                     val lockSettings by lock.changes.collectAsState()
                     LaunchedEffect(lockSettings) { protectScreen() }
                     Root(lock, sharedSlip, today)
@@ -216,34 +218,26 @@ private val PeriodSaver = listSaver<Period, String>(
 private const val APP_STATE = "app"
 
 /**
- * What covers the app, in order: the lock screen, setting a new PIN after "forgot PIN", the database
- * opening or failing to open. Only then the app itself.
+ * What covers the app, in order: the lock screen, then the database opening or failing to open. Only
+ * then the app itself.
  */
 @Composable
 private fun Root(lock: AppLock, sharedSlip: MutableState<String?>, today: MutableState<LocalDate>) {
     val context = LocalContext.current
     val locked by lock.locked.collectAsState()
     val data by AppData.state.collectAsState()
-    var newPinAfterForgot by rememberSaveable { mutableStateOf(false) }
     // The app's saved state (open screens, half-filled forms, a file picker's pending result) is
     // kept while the lock screen covers it, and comes back after the PIN.
     val holder = rememberSaveableStateHolder()
 
     fun deleteEverything() {
         holder.removeState(APP_STATE) // the screens of the deleted data don't come back
-        newPinAfterForgot = false
         AppData.deleteEverything(context, lock)
     }
 
     val state = data
     when {
-        locked -> LockScreen(lock, onPinForgotten = { newPinAfterForgot = true }, onDeleteEverything = ::deleteEverything)
-        newPinAfterForgot -> PinSetupScreen(
-            lock = lock,
-            title = "ตั้ง PIN ใหม่",
-            onDone = { newPinAfterForgot = false },
-            onCancel = { newPinAfterForgot = false },
-        )
+        locked -> LockScreen(lock, onDeleteEverything = ::deleteEverything)
         state is AppData.State.Opening -> OpeningScreen()
         state is AppData.State.Problem -> DataProblemScreen(
             problem = state.problem,
@@ -345,6 +339,7 @@ private fun App(
                 )
             }
             Screen.Settings -> SettingsScreen(
+                lock = lock,
                 onBack = ::pop,
                 onCategories = { push(Screen.Categories) },
                 onPlan = { push(Screen.PlanOverview(null)) },
@@ -352,9 +347,11 @@ private fun App(
                 onDeleteEverything = onDeleteEverything,
             )
             Screen.Categories -> CategoriesScreen(onBack = ::pop)
-            Screen.Security -> SecurityScreen(onBack = ::pop, onSetPin = { push(Screen.PinSetup) })
+            Screen.Security -> SecurityScreen(lock, onBack = ::pop, onSetPin = { push(Screen.PinSetup) })
             Screen.PinSetup -> {
                 val changing = remember { lock.enabled }
+                // Changing the PIN asked for the current one; whoever comes back to the app has to give it again.
+                if (changing) LifecycleEventEffect(Lifecycle.Event.ON_STOP) { pop() }
                 PinSetupScreen(
                     lock = lock,
                     title = if (changing) "ตั้ง PIN ใหม่" else "ตั้ง PIN สำหรับเปิดแอป",

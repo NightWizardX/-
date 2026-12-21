@@ -81,6 +81,7 @@ android {
     // The device tests (src/androidTest: SQLCipher, the Keystore, encrypting an old database) run
     // on this emulator, which Gradle downloads and starts itself: gradle api34DebugAndroidTest
     testOptions {
+        unitTests { isIncludeAndroidResources = true }
         managedDevices {
             localDevices {
                 create("api34") {
@@ -123,6 +124,7 @@ dependencies {
     implementation("androidx.fragment:fragment:1.8.9")
     // App lock: the "app went to the background" signal that starts the lock timeout.
     implementation("androidx.lifecycle:lifecycle-process:2.8.3")
+    implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.3")
 
     testImplementation("junit:junit:4.13.2")
     // Runs the database code (migrations, plans) on the JVM in CI, without an emulator.
@@ -130,6 +132,10 @@ dependencies {
     testImplementation("androidx.test:core:1.7.0")
     // The tests run the same database code on Android's own SQLite (SQLCipher only runs on a device).
     testImplementation("androidx.sqlite:sqlite-framework:2.6.2")
+    // Tests that tap through the real screens, on the JVM as well (Robolectric).
+    testImplementation(composeBom)
+    testImplementation("androidx.compose.ui:ui-test-junit4")
+    debugImplementation("androidx.compose.ui:ui-test-manifest")
 
     androidTestImplementation("androidx.test:runner:1.7.0")
     androidTestImplementation("androidx.test.ext:junit:1.3.0")

@@ -70,7 +70,7 @@ class AppLock internal constructor(
     fun setPin(pin: String) {
         require(isValidPin(pin)) { "PIN must be $PIN_LENGTH digits" }
         val salt = ByteArray(SALT_BYTES).also { SecureRandom().nextBytes(it) }
-        val digest = mac.mac(salt + pin.toByteArray(Charsets.US_ASCII))
+        val digest = mac.macForNewPin(salt + pin.toByteArray(Charsets.US_ASCII))
         edit {
             putString(KEY_SALT, salt.encode())
             putString(KEY_MAC, digest.encode())
@@ -110,12 +110,20 @@ class AppLock internal constructor(
 
         /** Too many wrong PINs: no PIN is even checked for [ms] more. */
         data class Wait(val ms: Long) : Result
+
+        /** The Keystore failed, or the PIN's key is gone: no telling whether the PIN is right. Not counted as a wrong one. */
+        data object Unavailable : Result
     }
 
     /** Checks [pin] and unlocks if it is right. Slow (Keystore): call it off the main thread. */
     fun tryPin(pin: String): Result {
         waitRemainingMs().takeIf { it > 0 }?.let { return Result.Wait(it) }
-        if (enabled && isValidPin(pin) && matches(pin)) {
+        val right = try {
+            enabled && isValidPin(pin) && matches(pin)
+        } catch (e: Exception) {
+            return Result.Unavailable
+        }
+        if (right) {
             edit { clearFailures() }
             _locked.value = false
             return Result.Unlocked
@@ -139,9 +147,6 @@ class AppLock internal constructor(
         edit { clearFailures() }
         _locked.value = false
     }
-
-    /** The phone's own screen lock was confirmed ("forgot PIN"): the PIN can be set again. */
-    fun unlockWithDeviceCredential() = unlockWithBiometric()
 
     /** How long until a PIN may be tried again; 0 = now. */
     fun waitRemainingMs(): Long {
@@ -175,11 +180,11 @@ class AppLock internal constructor(
         if (clock.elapsedMs() - since >= timeoutMs) lockNow()
     }
 
+    /** Throws when the Keystore can't say. */
     private fun matches(pin: String): Boolean {
         val salt = prefs.getString(KEY_SALT, null)?.decode() ?: return false
         val expected = prefs.getString(KEY_MAC, null)?.decode() ?: return false
-        val actual = runCatching { mac.mac(salt + pin.toByteArray(Charsets.US_ASCII)) }.getOrNull() ?: return false
-        return MessageDigest.isEqual(actual, expected) // constant time
+        return MessageDigest.isEqual(mac.mac(salt + pin.toByteArray(Charsets.US_ASCII)), expected) // constant time
     }
 
     private fun SharedPreferences.Editor.clearFailures() {

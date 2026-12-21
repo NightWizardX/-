@@ -102,6 +102,7 @@ import java.time.LocalDate
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(
+    lock: AppLock,
     onBack: () -> Unit,
     onCategories: () -> Unit,
     onPlan: () -> Unit,
@@ -111,7 +112,6 @@ fun SettingsScreen(
     val context = LocalContext.current
     val app = context.applicationContext
     val repo = remember { Repository.get(context) }
-    val lock = remember { AppLock.get(context) }
     val lockVersion by lock.changes.collectAsState()
     val lockEnabled = remember(lockVersion) { lock.enabled }
     val reauth = rememberReauth(lock)

@@ -37,7 +37,7 @@ jobs:
       # job signs it again with the real key. gradle/verification-metadata.xml pins the JitPack library.
       - name: Test and build release APK
         run: |
-          gradle testReleaseUnitTest assembleRelease --stacktrace
+          gradle testDebugUnitTest assembleRelease --stacktrace
           cp app/build/outputs/apk/release/app-release.apk expense-tracker.apk
 
       - name: Check permissions, debuggable and exported components

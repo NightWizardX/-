@@ -23,6 +23,8 @@
 - กุญแจฐานข้อมูลส่งให้ SQLCipher แบบ raw key (`x'…'`) ไม่ผ่าน PBKDF2 เพราะเป็นค่าสุ่ม 256 บิตอยู่แล้ว เปิดแอปจึงไม่ช้าลง
 - ถ้าเข้ารหัสฐานข้อมูลเดิมไม่สำเร็จ แอปใช้ไฟล์เดิมต่อ (ไม่เข้ารหัส) และลองใหม่ตอนเปิดครั้งถัดไป หน้าความปลอดภัยบอกสถานะนี้
 - ลืม PIN: ยืนยันด้วยรหัสล็อกหน้าจอของเครื่อง ถ้าเครื่องไม่ได้ตั้งรหัสล็อกไว้ ทางเดียวคือลบข้อมูลทั้งหมดแล้วกู้จากไฟล์สำรอง
+  แก้เพิ่ม (ธ.ค. 2569): เดิมหน้ายืนยันของระบบรับลายนิ้วมือใดก็ได้ในเครื่อง และปลดล็อกทันทีก่อนตั้ง PIN ใหม่
+  ตอนนี้ Android 11 ขึ้นไปถามเฉพาะรหัสล็อกหน้าจอ (`BiometricPrompt` + `DEVICE_CREDENTIAL`) และแอปเปิดเมื่อบันทึก PIN ใหม่แล้วเท่านั้น
 - ถาม PIN ซ้ำเฉพาะเมื่อเปิดล็อกไว้ ส่วนการกู้จากไฟล์สำรองใช้การยืนยัน (บอกวันที่สร้างและจำนวนรายการ) แทนการถาม PIN
 - เวลาล็อกอัตโนมัติเลือกได้ ทันที / 1 นาที (ค่าเริ่มต้น) / 5 นาที ถ้าเลือก "ทันที" กลับจากหน้าเลือกไฟล์ก็ต้องใส่ PIN ใหม่
 - ผิด PIN 4 ครั้งแรกลองใหม่ได้ทันที จากนั้นรอ 30 วินาที → 1 → 5 → 15 นาที
@@ -302,7 +304,7 @@ CREATE INDEX idx_expenses_bill ON expenses(bill_id);
 ### 4.4 CI และ supply chain
 
 - ปัก GitHub Actions ด้วย commit SHA โดยเฉพาะ `softprops/action-gh-release` ซึ่งเป็นของบุคคลที่สามและได้สิทธิ์ `contents: write`
-- เปิด Gradle dependency verification: รัน `gradle --write-verification-metadata sha256 testReleaseUnitTest assembleRelease`
+- เปิด Gradle dependency verification: รัน `gradle --write-verification-metadata sha256 testDebugUnitTest assembleRelease`
   แล้ว commit `gradle/verification-metadata.xml` (สำคัญกับ JitPack ที่ build ไลบรารีจาก source ตอนมีคนขอ)
 - เพิ่ม `.github/dependabot.yml` สำหรับ `gradle` และ `github-actions`
 - ขั้นตรวจ APK ใน CI: ต้องไม่มี `android.permission.INTERNET` (`aapt2 dump permissions`) และต้องไม่ debuggable

@@ -10,8 +10,7 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
-import javax.crypto.Mac
-import javax.crypto.spec.SecretKeySpec
+import java.security.ProviderException
 
 /** The app lock's PIN checks and waits. The Keystore is replaced by an ordinary HMAC key. */
 @RunWith(RobolectricTestRunner::class)
@@ -19,28 +18,6 @@ class AppLockTest {
     private lateinit var prefs: SharedPreferences
     private val clock = FakeClock()
     private val mac = SoftwareMac()
-
-    private class FakeClock : LockClock {
-        var wall = 1_764_045_000_000L
-        var elapsed = 5_000_000L
-        var boot = 7
-        override fun wallMs() = wall
-        override fun elapsedMs() = elapsed
-        override fun bootCount() = boot
-        fun advance(ms: Long) {
-            wall += ms
-            elapsed += ms
-        }
-    }
-
-    private class SoftwareMac : PinMac {
-        var key = ByteArray(32) { it.toByte() }
-        override fun mac(data: ByteArray): ByteArray =
-            Mac.getInstance("HmacSHA256").apply { init(SecretKeySpec(key, "HmacSHA256")) }.doFinal(data)
-        override fun delete() {
-            key = ByteArray(32) { 0x55 }
-        }
-    }
 
     @Before
     fun setUp() {
@@ -180,7 +157,35 @@ class AppLockTest {
     }
 
     @Test
-    fun biometricAndDeviceCredentialUnlockAndClearTheCount() {
+    fun aFailingKeystoreIsNotAWrongPin() {
+        val lock = newProcess().apply { setPin("482915") }
+        lock.lockNow()
+        mac.failure = ProviderException("Keystore operation failed")
+        repeat(AppLock.FREE_TRIES + 2) { assertEquals(AppLock.Result.Unavailable, lock.tryPin("482915")) }
+        assertTrue(lock.locked.value)
+
+        // No wait has started, and the PIN works again as soon as the Keystore does.
+        mac.failure = null
+        assertEquals(0L, lock.waitRemainingMs())
+        assertEquals(AppLock.Result.Unlocked, lock.tryPin("482915"))
+    }
+
+    @Test
+    fun aLostKeyOpensNothingUntilANewPinIsSet() {
+        // E.g. the app's files copied to another phone, which has none of this one's keys.
+        newProcess().setPin("482915")
+        mac.delete()
+        val lock = newProcess()
+        assertEquals(AppLock.Result.Unavailable, lock.tryPin("482915"))
+        assertTrue(lock.locked.value)
+        lock.setPin("730264")
+        lock.lockNow()
+        assertTrue(lock.tryPin("482915") is AppLock.Result.Wrong)
+        assertEquals(AppLock.Result.Unlocked, lock.tryPin("730264"))
+    }
+
+    @Test
+    fun biometricUnlocksAndClearsTheCount() {
         val lock = newProcess().apply { setPin("482915") }
         lock.lockNow()
         wrong(lock, AppLock.FREE_TRIES + 1)

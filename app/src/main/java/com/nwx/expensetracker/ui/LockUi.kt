@@ -1,10 +1,10 @@
 package com.nwx.expensetracker.ui
 
 import android.app.Activity
-import android.app.KeyguardManager
+import android.content.Context
+import android.content.Intent
+import android.provider.Settings
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
@@ -54,8 +55,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import com.nwx.expensetracker.security.AppLock
-import com.nwx.expensetracker.security.LocalBiometrics
+import com.nwx.expensetracker.security.LocalDeviceAuth
+import com.nwx.expensetracker.security.ScreenLock
 import com.nwx.expensetracker.security.deviceIsSecure
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -124,7 +128,7 @@ fun PinPad(
             textAlign = TextAlign.Center,
             modifier = Modifier
                 .widthIn(max = 320.dp)
-                .height(48.dp)
+                .heightIn(min = 48.dp)
                 .semantics { liveRegion = LiveRegionMode.Polite },
         )
         Spacer(Modifier.height(8.dp))
@@ -208,8 +212,8 @@ private fun PinCheck(
     modifier: Modifier = Modifier,
     footer: @Composable () -> Unit = {},
 ) {
-    val biometrics = LocalBiometrics.current
-    val canBiometric = remember { lock.biometricEnabled && biometrics?.available() == true }
+    val auth = LocalDeviceAuth.current
+    val canBiometric = remember { lock.biometricEnabled && auth?.biometricAvailable() == true }
     val scope = rememberCoroutineScope()
     var message by remember { mutableStateOf<String?>(null) }
     var isError by remember { mutableStateOf(false) }
@@ -227,7 +231,7 @@ private fun PinCheck(
     }
 
     fun askBiometric() {
-        biometrics?.authenticate(biometricTitle) { ok ->
+        auth?.askBiometric(biometricTitle) { ok ->
             if (ok) {
                 lock.unlockWithBiometric()
                 onUnlocked()
@@ -258,6 +262,10 @@ private fun PinCheck(
                         waitMs = result.waitMs
                     }
                     is AppLock.Result.Wait -> waitMs = result.ms
+                    AppLock.Result.Unavailable -> {
+                        message = "ตรวจ PIN ไม่ได้ในตอนนี้ ลองอีกครั้ง หรือตั้งใหม่จาก \"ลืม PIN?\" ที่หน้าล็อก"
+                        isError = true
+                    }
                 }
             }
         },
@@ -266,64 +274,63 @@ private fun PinCheck(
 
 /**
  * Covers the whole app until the PIN or fingerprint is given. "Forgot PIN" asks for the phone's own
- * screen lock, then [onPinForgotten] lets the user set a new PIN. On a phone without a screen lock
- * there is nothing to confirm with, so the only way on is [onDeleteEverything].
+ * screen lock and then for a new PIN, and only saving that PIN opens the app. Where the screen lock
+ * can't be asked for, the only other way on is [onDeleteEverything].
  */
 @Composable
-fun LockScreen(lock: AppLock, onPinForgotten: () -> Unit, onDeleteEverything: () -> Unit) {
+fun LockScreen(lock: AppLock, onDeleteEverything: () -> Unit) {
     val context = LocalContext.current
-    var noScreenLock by remember { mutableStateOf(false) }
+    val auth = LocalDeviceAuth.current
+
+    /** The phone's screen lock was given. Not saved, and gone once the app is left: whoever comes back has to give it again. */
+    var choosingPin by remember { mutableStateOf(false) }
+
+    /** Why the phone's screen lock can't be asked for. */
+    var cantConfirm by remember { mutableStateOf<ScreenLock?>(null) }
     var confirmDelete by remember { mutableStateOf(false) }
-    val confirmCredential = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
-        if (it.resultCode == Activity.RESULT_OK) {
-            lock.unlockWithDeviceCredential()
-            onPinForgotten()
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) { choosingPin = false }
+
+    fun forgotPin() {
+        val screenLock = auth?.screenLock() ?: ScreenLock.NONE
+        // The app promises that only its PIN opens it, unless fingerprint or face unlock was turned on.
+        if (screenLock == ScreenLock.ONLY || (screenLock == ScreenLock.OR_BIOMETRIC && lock.biometricEnabled)) {
+            auth?.askScreenLock("ยืนยันว่าเป็นเจ้าของเครื่อง", "ใช้รหัสล็อกหน้าจอของเครื่องนี้ แล้วตั้ง PIN ของแอปใหม่") { ok ->
+                choosingPin = ok
+            }
+        } else {
+            cantConfirm = screenLock
         }
     }
+
     // Back leaves the app (to the home screen) rather than past the lock.
-    BackHandler { (context as? Activity)?.moveTaskToBack(true) }
+    BackHandler { if (choosingPin) choosingPin = false else (context as? Activity)?.moveTaskToBack(true) }
 
-    Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-        Box(Modifier.safeDrawingPadding(), contentAlignment = Alignment.Center) {
-            PinCheck(
-                lock = lock,
-                title = "ใส่ PIN เพื่อเปิดบันทึกรายจ่าย",
-                biometricTitle = "ปลดล็อกบันทึกรายจ่าย",
-                autoBiometric = true,
-                onUnlocked = {},
-                footer = {
-                    TextButton(onClick = {
-                        val keyguard = context.getSystemService(KeyguardManager::class.java)
-                        @Suppress("DEPRECATION") // still the way to ask for just the screen lock on every version
-                        val intent = keyguard?.createConfirmDeviceCredentialIntent(
-                            "ยืนยันว่าเป็นเจ้าของเครื่อง",
-                            "ใช้รหัสล็อกหน้าจอของเครื่องนี้ แล้วตั้ง PIN ของแอปใหม่",
-                        )
-                        if (intent != null && deviceIsSecure(context)) confirmCredential.launch(intent) else noScreenLock = true
-                    }) { Text("ลืม PIN?") }
-                },
-            )
+    if (choosingPin) {
+        // Saving the PIN unlocks the app, which takes this screen away.
+        PinSetupScreen(lock, title = "ตั้ง PIN ใหม่", onDone = {}, onCancel = { choosingPin = false })
+    } else {
+        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+            Box(Modifier.safeDrawingPadding(), contentAlignment = Alignment.Center) {
+                PinCheck(
+                    lock = lock,
+                    title = "ใส่ PIN เพื่อเปิดบันทึกรายจ่าย",
+                    biometricTitle = "ปลดล็อกบันทึกรายจ่าย",
+                    autoBiometric = true,
+                    onUnlocked = {},
+                    footer = { TextButton(onClick = ::forgotPin) { Text("ลืม PIN?") } },
+                )
+            }
         }
     }
 
-    if (noScreenLock) {
-        AlertDialog(
-            onDismissRequest = { noScreenLock = false },
-            title = { Text("ลืม PIN") },
-            text = {
-                Text(
-                    "เครื่องนี้ไม่ได้ตั้งรหัสล็อกหน้าจอ จึงใช้ยืนยันตัวตนแทน PIN ไม่ได้\n\n" +
-                        "ถ้าจำ PIN ไม่ได้จริง ๆ ต้องลบข้อมูลทั้งหมดในแอปแล้วเริ่มใหม่ " +
-                        "จากนั้นกู้ข้อมูลจากไฟล์สำรองแบบเข้ารหัสได้ ถ้าเคยสร้างไว้"
-                )
+    cantConfirm?.let { reason ->
+        CantConfirmDialog(
+            hasScreenLock = reason != ScreenLock.NONE,
+            onDelete = {
+                cantConfirm = null
+                confirmDelete = true
             },
-            confirmButton = {
-                TextButton(onClick = {
-                    noScreenLock = false
-                    confirmDelete = true
-                }) { Text("ลบข้อมูลทั้งหมด", color = MaterialTheme.colorScheme.error) }
-            },
-            dismissButton = { TextButton(onClick = { noScreenLock = false }) { Text("ยกเลิก") } },
+            onDismiss = { cantConfirm = null },
         )
     }
     if (confirmDelete) {
@@ -335,6 +342,56 @@ fun LockScreen(lock: AppLock, onPinForgotten: () -> Unit, onDeleteEverything: ()
             onDismiss = { confirmDelete = false },
         )
     }
+}
+
+/** Why "forgot PIN" can't go on with the phone's screen lock, and what the user can do. */
+@Composable
+private fun CantConfirmDialog(hasScreenLock: Boolean, onDelete: () -> Unit, onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    val deleteButton = @Composable {
+        TextButton(onClick = onDelete) { Text("ลบข้อมูลทั้งหมด", color = MaterialTheme.colorScheme.error) }
+    }
+    val cancelButton = @Composable { TextButton(onClick = onDismiss) { Text("ยกเลิก") } }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("ลืม PIN") },
+        text = {
+            Text(
+                if (hasScreenLock) {
+                    "Android รุ่นนี้รับลายนิ้วมือหรือใบหน้าที่ลงทะเบียนไว้แทนรหัสล็อกหน้าจอได้ " +
+                        "แต่คุณไม่ได้เปิดให้ใช้ปลดล็อกแอปนี้ แอปจึงต้องแน่ใจก่อนว่าเป็นคุณ\n\n" +
+                        "1. เปิดการตั้งค่าของเครื่อง ลบลายนิ้วมือและใบหน้าที่ลงทะเบียนไว้ (ต้องใช้รหัสล็อกหน้าจอ)\n" +
+                        "2. กลับมากด \"ลืม PIN?\" อีกครั้ง\n\n" +
+                        "ตั้ง PIN ใหม่แล้วเพิ่มลายนิ้วมือกลับได้ หรือลบข้อมูลทั้งหมดในแอป แล้วกู้จากไฟล์สำรอง ถ้าเคยสร้างไว้"
+                } else {
+                    "เครื่องนี้ไม่ได้ตั้งรหัสล็อกหน้าจอ จึงใช้ยืนยันตัวตนแทน PIN ไม่ได้\n\n" +
+                        "ถ้าจำ PIN ไม่ได้จริง ๆ ต้องลบข้อมูลทั้งหมดในแอปแล้วเริ่มใหม่ " +
+                        "จากนั้นกู้ข้อมูลจากไฟล์สำรองแบบเข้ารหัสได้ ถ้าเคยสร้างไว้"
+                },
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+            )
+        },
+        confirmButton = {
+            if (hasScreenLock) {
+                TextButton(onClick = {
+                    onDismiss()
+                    openSecuritySettings(context)
+                }) { Text("เปิดการตั้งค่า") }
+            } else {
+                deleteButton()
+            }
+        },
+        dismissButton = {
+            if (hasScreenLock) deleteButton()
+            cancelButton()
+        },
+    )
+}
+
+private fun openSecuritySettings(context: Context) {
+    // Every phone has the main settings page, but not always this one.
+    runCatching { context.startActivity(Intent(Settings.ACTION_SECURITY_SETTINGS)) }
+        .onFailure { runCatching { context.startActivity(Intent(Settings.ACTION_SETTINGS)) } }
 }
 
 /** The last question before every record, plan and setting is gone. */

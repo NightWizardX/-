@@ -40,7 +40,7 @@ import androidx.compose.ui.unit.dp
 import com.nwx.expensetracker.AppScope
 import com.nwx.expensetracker.data.SecureDatabase
 import com.nwx.expensetracker.security.AppLock
-import com.nwx.expensetracker.security.LocalBiometrics
+import com.nwx.expensetracker.security.LocalDeviceAuth
 import com.nwx.expensetracker.security.deviceIsSecure
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -54,10 +54,9 @@ private val TIMEOUTS = listOf(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SecurityScreen(onBack: () -> Unit, onSetPin: () -> Unit) {
+fun SecurityScreen(lock: AppLock, onBack: () -> Unit, onSetPin: () -> Unit) {
     val context = LocalContext.current
-    val lock = remember { AppLock.get(context) }
-    val biometrics = LocalBiometrics.current
+    val auth = LocalDeviceAuth.current
     val reauth = rememberReauth(lock)
     // The lock settings are read from storage; reading [version] reads them again after each change.
     val version by lock.changes.collectAsState()
@@ -65,7 +64,7 @@ fun SecurityScreen(onBack: () -> Unit, onSetPin: () -> Unit) {
     val biometricOn = remember(version) { lock.biometricEnabled }
     val timeout = remember(version) { lock.timeoutMs }
     val blockScreenshots = remember(version) { lock.blockScreenshots }
-    val canBiometric = remember { biometrics?.available() == true }
+    val canBiometric = remember { auth?.biometricAvailable() == true }
     val secureDevice = remember { deviceIsSecure(context) }
 
     Scaffold(
@@ -117,9 +116,13 @@ fun SecurityScreen(onBack: () -> Unit, onSetPin: () -> Unit) {
                             checked = biometricOn,
                         ) { on ->
                             if (on) {
-                                // Turned on only once it has worked.
-                                biometrics?.authenticate("ยืนยันลายนิ้วมือหรือใบหน้า", negative = "ยกเลิก") { ok ->
-                                    if (ok) lock.biometricEnabled = true
+                                // The PIN first: from now on every finger and face set up on this phone opens
+                                // the app, which only the one who knows the PIN may decide.
+                                reauth("ใส่ PIN ก่อนเปิดใช้ลายนิ้วมือหรือใบหน้า") {
+                                    // Turned on only once it has worked.
+                                    auth?.askBiometric("ยืนยันลายนิ้วมือหรือใบหน้า", negative = "ยกเลิก") { ok ->
+                                        if (ok) lock.biometricEnabled = true
+                                    }
                                 }
                             } else {
                                 lock.biometricEnabled = false
