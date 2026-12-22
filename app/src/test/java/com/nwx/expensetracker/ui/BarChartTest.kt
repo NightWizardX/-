@@ -61,8 +61,8 @@ class BarChartTest {
         bars = bars.take(1)
         rule.setContent { AppTheme { BarChart(bars, limits = listOf(4_000)) } }
         step(1)
-        assertEquals("วันแรก: ใช้ ฿50 · ลิมิต ฿40", state())
+        assertEquals("วันแรก: ใช้ ฿50 · งบ ฿40", state())
         step(-1)
-        assertEquals("มากที่สุด วันแรก: ใช้ ฿50 · ลิมิต ฿40", state())
+        assertEquals("มากที่สุด วันแรก: ใช้ ฿50 · งบ ฿40", state())
     }
 }

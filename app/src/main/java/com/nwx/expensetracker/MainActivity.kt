@@ -55,6 +55,7 @@ import com.nwx.expensetracker.ui.PlanScreen
 import com.nwx.expensetracker.ui.SecurityScreen
 import com.nwx.expensetracker.ui.SettingsScreen
 import com.nwx.expensetracker.ui.launchPicker
+import com.nwx.expensetracker.ui.rememberData
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -141,6 +142,7 @@ private val PeriodSaver = listSaver<Period, String>(
 )
 
 private const val APP_STATE = "app"
+private const val EXPENSES_BEFORE_LOCK_OFFER = 3
 
 /**
  * What covers the app, in order: the lock screen, then the database opening or failing to open. Only
@@ -289,10 +291,13 @@ internal fun App(
         }
     }
 
-    // Asked once, on the first start after installing or updating to the version with the lock.
+    // Asked once, when the app has shown what it is good for and there is something to protect: after the first
+    // few expenses. Updated from a version without the lock, that is on the first start.
     val lockSettings by lock.changes.collectAsState()
-    val askAboutLock = remember(lockSettings) { !lock.asked && !lock.enabled }
-    if (askAboutLock && stack.top.screen == Screen.Dashboard) {
+    val notAsked = remember(lockSettings) { !lock.asked && !lock.enabled }
+    val changes by repo.changes.collectAsState()
+    val recorded by rememberData(0, notAsked, changes) { if (notAsked) repo.expenseCount() else 0 }
+    if (notAsked && recorded >= EXPENSES_BEFORE_LOCK_OFFER && stack.top.screen == Screen.Dashboard) {
         AlertDialog(
             onDismissRequest = { lock.asked = true },
             properties = DialogProperties(dismissOnClickOutside = false),

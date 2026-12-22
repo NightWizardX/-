@@ -30,12 +30,14 @@ class ContrastTest {
         lateinit var colors: ColorScheme
         rule.setContent { AppTheme { colors = MaterialTheme.colorScheme } }
         rule.waitForIdle()
-        val text = colors.onPrimary
-        for ((name, card) in mapOf("primary" to colors.primary, "tertiary" to colors.tertiary)) { // the ends of the cards' gradient
-            assertContrast(4.5f, "text on $name", text.copy(alpha = 0.9f).compositeOver(card), card)
-            assertContrast(4.5f, "a pill on $name", text, shadeUnder(text, 0.18f).compositeOver(card))
-            for ((bar, color) in mapOf("red" to redBeside(text), "yellow" to yellowBeside(text))) assertContrast(3f, "$bar bar on $name", color, card)
+        for (level in BudgetLevel.entries) {
+            val (start, end, content) = cardColors(colors, level)
+            for (card in listOf(start, end)) { // the ends of the gradient
+                assertContrast(4.5f, "text on the card, $level", content, card)
+                assertContrast(3f, "a bar on the card, $level", content, trackUnder(content).compositeOver(card))
+            }
         }
+        assertContrast(4.5f, "a chosen category", colors.onSecondaryContainer, colors.secondaryContainer)
         for ((name, card) in mapOf("background" to colors.background, "a card" to colors.surfaceContainerLow, "a dialog" to colors.surfaceContainerHigh)) {
             assertContrast(4.5f, "text on $name", colors.onSurface, card)
             assertContrast(4.5f, "small text on $name", colors.onSurfaceVariant, card)

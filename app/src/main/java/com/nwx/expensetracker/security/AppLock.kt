@@ -61,7 +61,7 @@ class AppLock internal constructor(
         get() = prefs.getBoolean(KEY_BLOCK_SCREENSHOTS, false)
         set(value) = edit { putBoolean(KEY_BLOCK_SCREENSHOTS, value) }
 
-    /** Whether the app has asked once if the user wants a lock (first start after installing or updating). */
+    /** Whether the app has asked once if the user wants a lock (after the first few expenses). */
     var asked: Boolean
         get() = prefs.getBoolean(KEY_ASKED, false)
         set(value) = edit { putBoolean(KEY_ASKED, value) }

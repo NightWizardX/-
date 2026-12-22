@@ -157,7 +157,7 @@ class SettingsScreenTest {
 
     private fun openBudget(shown: String) {
         rule.waitUntil(5_000) { isShown(shown) }
-        rule.onNodeWithText("งบประมาณต่อเดือน").performScrollTo().performClick()
+        rule.onNodeWithText("งบต่อเดือน").performScrollTo().performClick()
     }
 
     private val budgetField get() = rule.onNodeWithText("฿ ", substring = true)
@@ -189,7 +189,7 @@ class SettingsScreenTest {
 
         rule.onNodeWithText("จำนวนเงินไม่ถูกต้อง", substring = true).performTextReplacement("")
         rule.onNodeWithText("บันทึก").performClick()
-        waitForToast("ปิดการใช้งบประมาณแล้ว")
+        waitForToast("ปิดงบต่อเดือนแล้ว")
         assertEquals(0, repo.monthlyBudget)
     }
 

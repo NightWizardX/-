@@ -19,10 +19,10 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -45,27 +45,16 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DateRange
-import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
-import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItemDefaults
-import androidx.compose.material3.ListItemShapes
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.SegmentedListItem
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
-import androidx.compose.material3.SwipeToDismissBox
-import androidx.compose.material3.SwipeToDismissBoxDefaults
-import androidx.compose.material3.SwipeToDismissBoxState
-import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -73,31 +62,23 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.scale
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
-import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -105,6 +86,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.nwx.expensetracker.data.BarSpan
+import com.nwx.expensetracker.data.Category
 import com.nwx.expensetracker.data.CategoryTotal
 import com.nwx.expensetracker.data.DashboardData
 import com.nwx.expensetracker.data.Expense
@@ -113,18 +95,28 @@ import com.nwx.expensetracker.data.Period
 import com.nwx.expensetracker.data.PeriodType
 import com.nwx.expensetracker.data.PlanStatus
 import com.nwx.expensetracker.data.Repository
-import com.nwx.expensetracker.data.TIME_FORMAT
 import com.nwx.expensetracker.data.ThaiDate
 import com.nwx.expensetracker.data.categoryOf
 import com.nwx.expensetracker.data.toLocalDateTime
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import java.time.LocalDate
-import kotlin.math.abs
+import java.time.YearMonth
 
-/** The daily budget card's data: the current or just-finished plan, and which card the user closed. */
-private class PlanCardData(val status: PlanStatus?, val dismissed: Long)
+/** How many of the expenses recorded last are shown near the top. */
+private const val LATEST_COUNT = 3
 
-@OptIn(ExperimentalMaterial3Api::class)
+/** What the dashboard shows whatever the period: how the plan is doing, and the expenses recorded last. */
+private class Overview(plan: PlanStatus?, closedCard: Long, val latest: List<Expense>) {
+    /** The plan that today is in. Today's budget is what matters then, so its card is the one that stands out. */
+    val running: PlanStatus? = plan?.takeIf { it.today != null }
+
+    /** The plan that has ended, until its card is closed or a new one starts. */
+    val ended: PlanStatus? = plan?.takeIf { it.finished && it.plan.id != closedCard }
+
+    val invite: Boolean = plan == null && closedCard != Repository.INVITE_DISMISSED
+}
+
 @Composable
 fun DashboardScreen(
     repo: Repository,
@@ -140,22 +132,21 @@ fun DashboardScreen(
 ) {
     val context = LocalContext.current
     val version by repo.changes.collectAsState()
-    val data by rememberData<DashboardData?>(null, period, version) { repo.dashboard(period) }
-    val planCard by rememberData<PlanCardData?>(null, today, version) {
-        PlanCardData(repo.plans.dashboardStatus(today), repo.planCardDismissed)
+    val data by rememberData<DashboardData?>(null, period, today, version) { repo.dashboard(period, today) }
+    val overview by rememberData<Overview?>(null, today, version) {
+        Overview(repo.plans.dashboardStatus(today), repo.planCardDismissed, repo.latestExpenses(LATEST_COUNT))
     }
     val listState = rememberLazyListState()
     var filterCategory by rememberSaveable(period) { mutableStateOf<Long?>(null) }
-    var showPicker by remember { mutableStateOf(false) }
+    // The kind of period that is being chosen: "เลือกเอง" is asked for its days before it replaces the one shown.
+    var choosing by rememberSaveable { mutableStateOf<PeriodType?>(null) }
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     val haptic = LocalHapticFeedback.current
-    var dragX by remember { mutableFloatStateOf(0f) }
 
-    val shift: (Int) -> Unit = { n ->
-        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-        onPeriodChange(period.shift(n))
-    }
+    // What was deleted while the snackbar shows. There is one snackbar for all of it, and one "undo".
+    val deleted = remember { mutableListOf<Expense>() }
+    var undo by remember { mutableStateOf<Job?>(null) }
     // [onFailed] brings the swiped row back.
     val onDelete: (Expense, onFailed: () -> Unit) -> Unit = { e, onFailed ->
         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -165,13 +156,20 @@ fun DashboardScreen(
                 Toast.makeText(context, DELETE_FAILED, Toast.LENGTH_LONG).show()
                 return@launch
             }
-            val result = snackbar.showSnackbar(
-                message = "ลบ ${Money.format(e.amount)} แล้ว",
-                actionLabel = "เลิกทำ",
-                duration = SnackbarDuration.Short,
-            )
-            if (result == SnackbarResult.ActionPerformed && !trySave { repo.restoreExpense(e) }) {
-                Toast.makeText(context, SAVE_FAILED, Toast.LENGTH_LONG).show()
+            deleted += e
+            undo?.cancel()
+            undo = launch {
+                val result = snackbar.showSnackbar(
+                    message = if (deleted.size == 1) "ลบ ${Money.format(e.amount)} แล้ว"
+                    else "ลบ ${deleted.size} รายการแล้ว รวม ${Money.format(deleted.sumOf { it.amount })}",
+                    actionLabel = "เลิกทำ",
+                    duration = SnackbarDuration.Long, // 10 seconds: time to notice what a stray finger did
+                )
+                val undone = deleted.toList()
+                deleted.clear()
+                if (result == SnackbarResult.ActionPerformed && !trySave { repo.restoreExpenses(undone) }) {
+                    Toast.makeText(context, SAVE_FAILED, Toast.LENGTH_LONG).show()
+                }
             }
         }
     }
@@ -185,106 +183,110 @@ fun DashboardScreen(
         },
         snackbarHost = { SnackbarHost(snackbar) },
         floatingActionButton = {
-            // Side by side, so that they cover as little of the list as they can.
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                FloatingActionButton(
-                    onClick = onSlip,
-                    containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                ) { Icon(ReceiptIcon, contentDescription = "บันทึกจากรูปสลิป") }
-                val atTop by remember(listState) { derivedStateOf { listState.firstVisibleItemIndex < 2 } }
-                ExtendedFloatingActionButton(
-                    onClick = onAdd,
-                    expanded = atTop,
-                    // Screen readers read the icon: Material hides the text from them, which goes when scrolling.
-                    icon = { Icon(Icons.Filled.Add, contentDescription = "บันทึกรายจ่าย") },
-                    text = { Text("บันทึกรายจ่าย") },
-                )
-            }
+            val atTop by remember(listState) { derivedStateOf { listState.firstVisibleItemIndex < 2 } }
+            RecordButtons(expanded = atTop, onAdd = onAdd, onSlip = onSlip)
         },
     ) { bars ->
-        // No list before there is something in it: an empty one would forget how far it was scrolled.
+        // No list before all that is in it is there: an empty one would forget how far it was scrolled, and
+        // what comes later would push away what is being looked at.
         val d = data
-        if (d == null) {
+        val o = overview
+        if (d == null || o == null) {
             Loading(Modifier.padding(bars))
             return@AppScreen
         }
+        val days = remember(d, filterCategory) {
+            d.expenses.filter { filterCategory == null || it.categoryId == filterCategory }.groupBy { it.day() }
+        }
         LazyColumn(
             state = listState,
-            modifier = Modifier
-                .fillMaxSize()
-                // Swipe left/right anywhere (except on a transaction row) to change period.
-                .pointerInput(period) {
-                    val threshold = 72.dp.toPx()
-                    detectHorizontalDragGestures(
-                        onDragStart = { dragX = 0f },
-                        onDragEnd = {
-                            when {
-                                dragX > threshold -> shift(-1)
-                                dragX < -threshold -> shift(1)
-                            }
-                            dragX = 0f
-                        },
-                        onDragCancel = { dragX = 0f },
-                    ) { change, amount ->
-                        change.consume()
-                        dragX += amount
-                    }
-                },
+            modifier = Modifier.fillMaxSize(),
             contentPadding = contentPadding(bars, top = 4.dp, bottom = 96.dp), // clear of the floating buttons
         ) {
-            // The plan card shares the first item with the period selector: a card that loads in as
-            // an item of its own above the first one would be put above the visible part of the list.
-            item(key = "type") {
-                Column(verticalArrangement = Arrangement.spacedBy(CARD_GAP)) {
-                    planCard?.let { card ->
-                        PlanCardSlot(
-                            card = card,
-                            onOpen = onPlan,
+            fun latest() = latestExpenses(
+                latest = o.latest,
+                categories = d.categories,
+                today = today,
+                onEdit = onEdit,
+                onDelete = onDelete,
+                // The list at the end has them all, if it is about the same days.
+                onShowAll = if (d.expenses.size > o.latest.size && o.latest.any { it.day() in d.period }) {
+                    { scope.launch { listState.animateScrollToItem(listState.layoutInfo.totalItemsCount - listSize(days)) } }
+                } else {
+                    null
+                },
+            )
+
+            // Always there, even with nothing in it: a card that came in above the first item would be put
+            // above the visible part of the list.
+            item(key = "plan") {
+                when {
+                    o.running != null -> Appear { TodayBudgetCard(o.running, onOpen = onPlan) }
+                    o.ended != null -> Appear {
+                        PlanFinishedCard(
+                            o.ended,
                             onNewPlan = onNewPlan,
-                            onDismiss = { id -> repo.planCardDismissed = id },
+                            onOpen = onPlan,
+                            onDismiss = { repo.planCardDismissed = o.ended.plan.id },
                         )
                     }
-                    ChoiceButtons(PeriodType.entries, period.type, PeriodType::label, onSelect = { type ->
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onPeriodChange(
-                            if (type == PeriodType.RANGE) Period(type, period.start, period.end)
-                            else Period.of(type, period.anchor())
-                        )
-                    })
                 }
+            }
+            if (o.running != null) latest()
+            item(key = "type") {
+                ChoiceButtons(
+                    PeriodType.entries, period.type, PeriodType::label,
+                    onSelect = { type ->
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        if (type == PeriodType.RANGE) choosing = type else onPeriodChange(Period.of(type, period.anchor(today)))
+                    },
+                    modifier = Modifier
+                        .animateItem()
+                        .padding(top = if (o.running != null || o.ended != null) 20.dp else 0.dp),
+                )
             }
             item(key = "nav") {
-                Box(
-                    Modifier
-                        .padding(vertical = 4.dp)
-                        .graphicsLayer {
-                            translationX = dragX * 0.4f
-                            alpha = 1f - (abs(dragX) / 500f).coerceAtMost(0.5f)
-                        }
-                ) {
-                    PeriodNavigator(
-                        period = period,
-                        today = today,
-                        onShift = shift,
-                        onPick = { showPicker = true },
-                        onToday = { onPeriodChange(Period.of(period.type, LocalDate.now())) },
-                    )
+                PeriodNavigator(
+                    period = period,
+                    today = today,
+                    onShift = { n ->
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        onPeriodChange(period.shift(n))
+                    },
+                    onPick = { choosing = period.type },
+                    onToday = { onPeriodChange(Period.of(period.type, today)) },
+                    modifier = Modifier
+                        .animateItem()
+                        .padding(vertical = 4.dp),
+                )
+            }
+            item(key = "summary") {
+                Box(Modifier.animateItem()) {
+                    Appear { if (o.running != null) SummaryCard(d, today) else BigSummaryCard(d, today) }
                 }
             }
-
-            item(key = "summary") {
-                Appear { SummaryCard(d, period) }
+            if (o.running == null) latest()
+            if (o.invite) {
+                item(key = "invite") {
+                    Box(
+                        Modifier
+                            .animateItem()
+                            .padding(top = if (o.latest.isEmpty()) CARD_GAP else 20.dp)
+                    ) {
+                        Appear { PlanInviteCard(onStart = onNewPlan, onDismiss = { repo.planCardDismissed = Repository.INVITE_DISMISSED }) }
+                    }
+                }
             }
             if (d.total > 0) {
                 item(key = "bars") {
                     Box(
                         Modifier
                             .animateItem()
-                            .padding(top = CARD_GAP)
+                            .padding(top = if (o.running != null || o.latest.isEmpty() || o.invite) CARD_GAP else 20.dp)
                     ) {
                         Appear(delayMillis = 100) {
-                            SectionCard(title = barTitle(period.barSpan)) {
-                                BarChart(d.bars, average = d.avgPerBar, per = period.barSpan.label)
+                            SectionCard(title = barTitle(d.period.barSpan)) {
+                                BarChart(d.bars, average = d.avgPerBar, per = d.period.barSpan.label)
                             }
                         }
                     }
@@ -303,9 +305,11 @@ fun DashboardScreen(
                     }
                 }
             }
-            transactionList(
+            allExpenses(
                 d = d,
+                days = days,
                 filter = filterCategory,
+                today = today,
                 listState = listState,
                 onEdit = onEdit,
                 onDelete = onDelete,
@@ -314,30 +318,46 @@ fun DashboardScreen(
         }
     }
 
-    if (showPicker) {
-        PeriodPickerDialog(
-            period = period,
-            onDismiss = { showPicker = false },
+    choosing?.let { type ->
+        PeriodDialog(
+            type = type,
+            shown = period,
+            today = today,
+            onDismiss = { choosing = null },
             onPicked = {
-                showPicker = false
+                choosing = null
                 onPeriodChange(it)
             },
         )
     }
 }
 
-/** Today's budget while a plan runs, the result once it ends, or an invitation to start one. */
+private fun Expense.day(): LocalDate = time.toLocalDateTime().toLocalDate()
+
+/** The two ways to record an expense. Their names go while the list is scrolled: they cover part of it. */
 @Composable
-private fun PlanCardSlot(card: PlanCardData, onOpen: () -> Unit, onNewPlan: () -> Unit, onDismiss: (Long) -> Unit) {
-    val status = card.status
-    when {
-        status == null -> if (card.dismissed != Repository.INVITE_DISMISSED) {
-            Appear { PlanInviteCard(onStart = onNewPlan, onDismiss = { onDismiss(Repository.INVITE_DISMISSED) }) }
-        }
-        status.finished -> if (card.dismissed != status.plan.id) {
-            Appear { PlanFinishedCard(status, onNewPlan = onNewPlan, onOpen = onOpen, onDismiss = { onDismiss(status.plan.id) }) }
-        }
-        status.today != null -> Appear { TodayBudgetCard(status, onClick = onOpen) }
+private fun RecordButtons(expanded: Boolean, onAdd: () -> Unit, onSlip: () -> Unit) {
+    // Side by side; where large text leaves no room for that, one above the other.
+    FlowRow(
+        modifier = Modifier.padding(start = 32.dp), // the margins at both sides of the screen
+        horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.End),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        // Screen readers read the icons: Material hides the texts from them.
+        ExtendedFloatingActionButton(
+            onClick = onSlip,
+            expanded = expanded,
+            containerColor = MaterialTheme.colorScheme.primaryContainer, // the invitation it may lie on is secondaryContainer
+            icon = { Icon(ReceiptIcon, contentDescription = "บันทึกจากรูปสลิป") },
+            text = { Text("สลิป") },
+        )
+        ExtendedFloatingActionButton(
+            onClick = onAdd,
+            expanded = expanded,
+            containerColor = MaterialTheme.colorScheme.primary,
+            icon = { Icon(Icons.Filled.Add, contentDescription = "บันทึกรายจ่าย") },
+            text = { Text("บันทึกรายจ่าย") },
+        )
     }
 }
 
@@ -351,8 +371,15 @@ private fun barTitle(span: BarSpan) = when (span) {
 
 @OptIn(ExperimentalAnimationApi::class)
 @Composable
-private fun PeriodNavigator(period: Period, today: LocalDate, onShift: (Int) -> Unit, onPick: () -> Unit, onToday: () -> Unit) {
-    Column {
+private fun PeriodNavigator(
+    period: Period,
+    today: LocalDate,
+    onShift: (Int) -> Unit,
+    onPick: () -> Unit,
+    onToday: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(modifier) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = { onShift(-1) }) {
                 Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, contentDescription = "ก่อนหน้า")
@@ -409,158 +436,6 @@ private fun PeriodNavigator(period: Period, today: LocalDate, onShift: (Int) -> 
             }
         }
     }
-}
-
-private fun prevName(type: PeriodType) = when (type) {
-    PeriodType.DAY -> "เมื่อวาน"
-    PeriodType.WEEK -> "สัปดาห์ก่อน"
-    PeriodType.MONTH -> "เดือนก่อน"
-    PeriodType.YEAR -> "ปีก่อน"
-    PeriodType.RANGE -> "ช่วงก่อนหน้า"
-}
-
-private fun moodEmoji(d: DashboardData, period: Period): String {
-    if (d.periodBudget > 0) {
-        val ratio = d.total.toFloat() / d.periodBudget
-        return when {
-            ratio > 1f -> "😱"
-            ratio > 0.8f -> "😬"
-            ratio > 0.5f -> "🙂"
-            else -> "😎"
-        }
-    }
-    return when {
-        d.total == 0L -> "🌱"
-        d.prevTotal == 0L -> "💸"
-        d.total < d.prevTotal -> "😊"
-        d.total > d.prevTotal -> "😅"
-        else -> "🙂"
-    }
-}
-
-/** Gradient hero card with a count-up total, an animated budget bar, and bubbles that drift a little whenever [period] changes. */
-@Composable
-private fun SummaryCard(d: DashboardData, period: Period) {
-    val cs = MaterialTheme.colorScheme
-    val onHero = cs.onPrimary
-    // They come to rest: moving on and on would distract from the numbers and use up the battery.
-    var driftTo by remember { mutableFloatStateOf(0f) }
-    LaunchedEffect(period) { driftTo = 1f - driftTo }
-    val drift by animateFloatAsState(driftTo, tween(4_000), label = "drift")
-
-    Card(
-        // One stop for a screen reader.
-        modifier = Modifier.fillMaxWidth().semantics(mergeDescendants = true) {},
-        shape = RoundedCornerShape(24.dp),
-        colors = CardDefaults.cardColors(containerColor = Color.Transparent),
-    ) {
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .background(Brush.linearGradient(listOf(cs.primary, cs.tertiary)))
-                .drawBehind {
-                    val bubble = shadeUnder(onHero, 0.08f)
-                    drawCircle(
-                        bubble,
-                        radius = size.height * 0.75f,
-                        center = Offset(size.width * (0.92f - 0.08f * drift), size.height * (0.05f + 0.15f * drift)),
-                    )
-                    drawCircle(
-                        bubble,
-                        radius = size.height * 0.35f,
-                        center = Offset(size.width * (0.10f + 0.06f * drift), size.height * (1.05f - 0.1f * drift)),
-                    )
-                    drawCircle(
-                        bubble,
-                        radius = size.height * 0.12f,
-                        center = Offset(size.width * (0.55f + 0.1f * drift), size.height * (0.25f + 0.2f * drift)),
-                    )
-                }
-        ) {
-            Column(Modifier.padding(20.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        "ใช้ไปทั้งหมด",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = onHero,
-                        modifier = Modifier.weight(1f),
-                    )
-                    MoodEmoji(moodEmoji(d, period))
-                }
-                AnimatedMoney(
-                    value = d.total,
-                    style = MaterialTheme.typography.displaySmall.copy(fontWeight = FontWeight.Bold),
-                    color = onHero,
-                )
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    buildString {
-                        append("${d.expenses.size} รายการ")
-                        when {
-                            period.type == PeriodType.YEAR -> append(" · เฉลี่ย ${Money.format(d.avgPerMonth)}/เดือน")
-                            period.days > 1 -> append(" · เฉลี่ย ${Money.format(d.avgPerDay)}/วัน")
-                        }
-                    },
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = onHero.copy(alpha = 0.9f),
-                )
-                Spacer(Modifier.height(10.dp))
-                ComparePill(d.total, d.prevTotal, prevName(period.type), onHero)
-
-                val budget = d.periodBudget
-                if (budget > 0) {
-                    Spacer(Modifier.height(14.dp))
-                    val budgetName = if (period.type == PeriodType.YEAR) "งบทั้งปี" else "งบเดือนนี้"
-                    val ratio = d.total.toFloat() / budget
-                    val over = d.total > budget
-                    val barColor by animateColorAsState(
-                        if (over) redBeside(onHero) else onHero,
-                        label = "budgetColor",
-                    )
-                    Meter(ratio, color = barColor, track = onHero.copy(alpha = 0.25f), height = 10.dp)
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        if (over) "เกิน$budgetName ${Money.format(d.total - budget)} ($budgetName ${Money.format(budget)})"
-                        else "$budgetName ${Money.format(budget)} · เหลือ ${Money.format(budget - d.total)} (${(ratio * 100).toInt()}%)",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = onHero,
-                        fontWeight = if (over) FontWeight.Bold else FontWeight.Normal,
-                    )
-                }
-            }
-        }
-    }
-}
-
-/** Emoji that pops in with a springy bounce whenever the mood changes. */
-@Composable
-internal fun MoodEmoji(emoji: String) {
-    var shown by rememberSaveable { mutableStateOf("") }
-    val scale = remember { Animatable(if (shown == emoji) 1f else 0f) }
-    LaunchedEffect(emoji) {
-        if (shown == emoji) return@LaunchedEffect
-        shown = emoji
-        scale.snapTo(0.3f)
-        scale.animateTo(1f, spring(dampingRatio = Spring.DampingRatioHighBouncy, stiffness = Spring.StiffnessLow))
-    }
-    // For the eye only: what it stands for is said in words beside it.
-    Text(emoji, style = MaterialTheme.typography.headlineMedium, modifier = Modifier.scale(scale.value).clearAndSetSemantics {})
-}
-
-@Composable
-private fun ComparePill(total: Long, prev: Long, prevName: String, onHero: Color) {
-    val text = if (prev == 0L) {
-        "$prevName ไม่มีรายจ่าย"
-    } else {
-        val diff = total - prev
-        val pct = abs(diff * 100 / prev)
-        when {
-            diff > 0 -> "▲ ใช้มากกว่า$prevName $pct% (${Money.format(prev)})"
-            diff < 0 -> "▼ ใช้น้อยกว่า$prevName $pct% เก่งมาก!"
-            else -> "เท่ากับ$prevName"
-        }
-    }
-    Pill(text, onHero)
 }
 
 @OptIn(ExperimentalAnimationApi::class)
@@ -678,15 +553,66 @@ private fun CategoryRow(ct: CategoryTotal, total: Long, selected: Boolean, index
     }
 }
 
-private fun LazyListScope.transactionList(
+/** What was recorded last, whatever the day: to see at once that it is right, and to put it right if not. */
+private fun LazyListScope.latestExpenses(
+    latest: List<Expense>,
+    categories: Map<Long, Category>,
+    today: LocalDate,
+    onEdit: (Long) -> Unit,
+    onDelete: (Expense, onFailed: () -> Unit) -> Unit,
+    onShowAll: (() -> Unit)?,
+) {
+    if (latest.isEmpty()) return
+    item(key = "latest-title") {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .animateItem()
+                .padding(top = 8.dp)
+                .heightIn(min = 48.dp),
+        ) {
+            Text(
+                "รายการล่าสุด",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.weight(1f).semantics { heading() },
+            )
+            if (onShowAll != null) TextButton(onClick = onShowAll) { Text("ดูทั้งหมด") }
+        }
+    }
+    latest.forEachIndexed { i, e ->
+        item(key = "latest-${e.id}") {
+            Box(
+                Modifier
+                    .animateItem()
+                    .padding(top = if (i == 0) 0.dp else ListItemDefaults.SegmentedGap)
+            ) {
+                Appear(delayMillis = 50 * (i + 1)) {
+                    ExpenseRow(
+                        e, categories, ListItemDefaults.segmentedShapes(i, latest.size), onEdit, onDelete,
+                        day = e.day().takeIf { it != today }?.let { ThaiDate.brief(it, today) },
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** How many items [allExpenses] puts at the end of the screen. */
+private fun listSize(days: Map<LocalDate, List<Expense>>): Int =
+    1 + if (days.isEmpty()) 1 else days.size + days.values.sumOf { it.size }
+
+/** The expenses of the period, or those of one category ([filter]), by day. */
+private fun LazyListScope.allExpenses(
     d: DashboardData,
+    days: Map<LocalDate, List<Expense>>,
     filter: Long?,
+    today: LocalDate,
     listState: LazyListState,
     onEdit: (Long) -> Unit,
     onDelete: (Expense, onFailed: () -> Unit) -> Unit,
     onClearFilter: () -> Unit,
 ) {
-    val list = if (filter == null) d.expenses else d.expenses.filter { it.categoryId == filter }
     item(key = "list-title") {
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -702,26 +628,23 @@ private fun LazyListScope.transactionList(
                     fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.semantics { heading() },
                 )
-                if (list.isNotEmpty()) {
-                    Text(
-                        "ปัดรายการไปทางซ้ายเพื่อลบ · ปัดที่ว่างเพื่อเปลี่ยนช่วงเวลา",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
+                Text(
+                    d.period.label() + if (days.isEmpty()) "" else " · ปัดรายการไปทางซ้ายเพื่อลบ",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
             if (filter != null) {
                 IconButton(onClick = onClearFilter) { Icon(Icons.Filled.Close, contentDescription = "ล้างตัวกรอง") }
             }
         }
     }
-    if (list.isEmpty()) {
+    if (days.isEmpty()) {
         item(key = "empty") { EmptyState(Modifier.animateItem()) }
         return
     }
     var rowIndex = 0
-    val byDay = list.groupBy { it.time.toLocalDateTime().toLocalDate() }
-    byDay.forEach { (day, dayItems) ->
+    days.forEach { (day, dayItems) ->
         item(key = "day-$day") {
             Row(
                 Modifier
@@ -730,7 +653,7 @@ private fun LazyListScope.transactionList(
                     .semantics(mergeDescendants = true) { heading() }
             ) {
                 Text(
-                    ThaiDate.relative(day),
+                    ThaiDate.relative(day, today),
                     style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.weight(1f).padding(end = 8.dp),
@@ -754,7 +677,7 @@ private fun LazyListScope.transactionList(
                         .padding(top = if (i == 0) 0.dp else ListItemDefaults.SegmentedGap)
                 ) {
                     Appear(delayMillis = stagger, enabled = !scrolledTo) {
-                        SwipeableExpenseRow(e, d, ListItemDefaults.segmentedShapes(i, dayItems.size), onEdit, onDelete)
+                        ExpenseRow(e, d.categories, ListItemDefaults.segmentedShapes(i, dayItems.size), onEdit, onDelete)
                     }
                 }
             }
@@ -791,120 +714,18 @@ private fun EmptyState(modifier: Modifier = Modifier) {
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+/** Chooses the days, or the week, month or year, to look at. [shown]: those looked at so far. */
 @Composable
-private fun SwipeableExpenseRow(
-    e: Expense,
-    d: DashboardData,
-    shapes: ListItemShapes,
-    onEdit: (Long) -> Unit,
-    onDelete: (Expense, onFailed: () -> Unit) -> Unit,
-) {
-    // Not a saved state: "undo" puts the row back under the same key, where a saved "swiped away"
-    // would delete it once more.
-    val threshold = SwipeToDismissBoxDefaults.positionalThreshold
-    val state = remember { SwipeToDismissBoxState(SwipeToDismissBoxValue.Settled, threshold) }
-    val scope = rememberCoroutineScope()
-    val delete by rememberUpdatedState {
-        // Brings the row back if it couldn't be deleted.
-        onDelete(e) { scope.launch { state.reset() } }
-    }
-    // The box calls onDismiss again whenever it is given another one, so it always gets this one.
-    val onDismiss = remember { { _: SwipeToDismissBoxValue -> delete() } }
-    SwipeToDismissBox(
-        state = state,
-        enableDismissFromStartToEnd = false,
-        onDismiss = onDismiss,
-        backgroundContent = {
-            // Nothing behind a row that isn't being swiped: it would show at the corners of a pressed one.
-            val swiped by remember(state) { derivedStateOf { state.dismissDirection != SwipeToDismissBoxValue.Settled } }
-            if (!swiped) return@SwipeToDismissBox
-            val armed = state.targetValue == SwipeToDismissBoxValue.EndToStart
-            val bg by animateColorAsState(
-                if (armed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.errorContainer,
-                label = "swipeBg",
-            )
-            val iconScale by animateFloatAsState(
-                if (armed) 1.3f else 0.9f,
-                spring(dampingRatio = Spring.DampingRatioMediumBouncy),
-                label = "swipeIcon",
-            )
-            Box(
-                Modifier
-                    .fillMaxSize()
-                    .background(bg, shapes.shape)
-                    .padding(horizontal = 24.dp),
-                contentAlignment = Alignment.CenterEnd,
-            ) {
-                Icon(
-                    Icons.Filled.Delete,
-                    contentDescription = "ลบ",
-                    tint = if (armed) MaterialTheme.colorScheme.onError else MaterialTheme.colorScheme.onErrorContainer,
-                    modifier = Modifier.scale(iconScale),
-                )
-            }
-        },
-    ) {
-        ExpenseRow(
-            e,
-            d,
-            shapes,
-            onEdit,
-            // A screen reader can't swipe the row; it offers this instead.
-            Modifier.semantics {
-                customActions = listOf(CustomAccessibilityAction("ลบ") { delete(); true })
-            },
-        )
-    }
-}
-
-@Composable
-private fun ExpenseRow(e: Expense, d: DashboardData, shapes: ListItemShapes, onEdit: (Long) -> Unit, modifier: Modifier = Modifier) {
-    val cat = categoryOf(e.categoryId, d.categories)
-    SegmentedListItem(
-        onClick = { onEdit(e.id) },
-        shapes = shapes,
-        modifier = modifier.fillMaxWidth(),
-        colors = ListItemDefaults.segmentedColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
-        verticalAlignment = Alignment.CenterVertically,
-        leadingContent = { CategoryBadge(cat) },
-        supportingContent = {
-            Text(
-                // A no-break space: large text wraps before the time, not within it.
-                "${cat.name} · ${e.time.toLocalDateTime().format(TIME_FORMAT)}\u00A0น." + when {
-                    e.billId != null -> " · จ่ายบิล"
-                    e.excluded -> " · ไม่นับในงบ"
-                    else -> ""
-                }
-            )
-        },
-        trailingContent = {
-            Text(
-                Money.format(e.amount),
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold,
-            )
-        },
-    ) {
-        Text(e.note.ifBlank { cat.name }, maxLines = 2, overflow = TextOverflow.Ellipsis)
-    }
-}
-
-@Composable
-private fun PeriodPickerDialog(period: Period, onDismiss: () -> Unit, onPicked: (Period) -> Unit) {
-    if (period.type == PeriodType.RANGE) {
-        DayRangeDialog(period.start, period.end, onDismiss) { first, last -> onPicked(Period(PeriodType.RANGE, first, last)) }
-    } else {
-        DayDialog(
-            day = period.start,
+private fun PeriodDialog(type: PeriodType, shown: Period, today: LocalDate, onDismiss: () -> Unit, onPicked: (Period) -> Unit) {
+    when (type) {
+        PeriodType.DAY, PeriodType.WEEK -> DayDialog(
+            day = shown.anchor(today),
             onDismiss = onDismiss,
-            onPicked = { onPicked(Period.of(period.type, it)) },
-            title = when (period.type) {
-                PeriodType.WEEK -> "เลือกวันในสัปดาห์ที่จะดู"
-                PeriodType.MONTH -> "เลือกวันในเดือนที่จะดู"
-                PeriodType.YEAR -> "เลือกวันในปีที่จะดู"
-                else -> "เลือกวันที่จะดู"
-            },
+            onPicked = { onPicked(Period.of(type, it)) },
+            title = if (type == PeriodType.DAY) "เลือกวันที่จะดู" else "เลือกวันในสัปดาห์ที่จะดู",
         )
+        PeriodType.MONTH -> MonthDialog(YearMonth.from(shown.start), YearMonth.from(today), onDismiss) { onPicked(Period.of(type, it.atDay(1))) }
+        PeriodType.YEAR -> YearDialog(shown.start.year, today.year, onDismiss) { onPicked(Period.of(type, LocalDate.of(it, 1, 1))) }
+        PeriodType.RANGE -> DayRangeDialog(shown.start, shown.end, onDismiss) { first, last -> onPicked(Period(type, first, last)) }
     }
 }

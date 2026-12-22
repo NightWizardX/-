@@ -1,10 +1,14 @@
 package com.nwx.expensetracker.ui
 
 import androidx.activity.ComponentActivity
+import androidx.compose.material3.R as MaterialR
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsNotSelected
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertWidthIsAtLeast
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
@@ -24,7 +28,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import java.time.LocalDate
 import java.time.LocalTime
-import androidx.compose.material3.R as MaterialR
+import java.time.YearMonth
 
 /** The pickers speak Thai, take nothing that isn't allowed, and fit the phone's screen and text size. */
 @RunWith(RobolectricTestRunner::class)
@@ -76,6 +80,64 @@ class DatePickersTest {
         ok.performClick()
         assertEquals(listOf(2 to 2, 2 to 5), picked)
     }
+
+    @Test
+    fun aMonthIsPickedWithOneTapEvenFromAnotherYear() {
+        val picked = mutableListOf<YearMonth>()
+        show { MonthDialog(YearMonth.of(2026, 11), thisMonth = YearMonth.of(2026, 12), onDismiss = {}, onPicked = { picked += it }) }
+        rule.onNodeWithText("ปี 2569").assertIsDisplayed()
+        rule.onNodeWithContentDescription("พฤศจิกายน 2569").assertIsSelected()
+        rule.onNodeWithContentDescription("ธันวาคม 2569").assertIsNotSelected().performClick()
+
+        rule.onNodeWithContentDescription("ก่อนหน้า").performClick()
+        rule.onNodeWithText("ปี 2568").assertIsDisplayed()
+        rule.onNodeWithContentDescription("พฤศจิกายน 2568").assertIsNotSelected()
+        rule.onNodeWithContentDescription("มกราคม 2568").performClick()
+        assertEquals(listOf(YearMonth.of(2026, 12), YearMonth.of(2025, 1)), picked)
+    }
+
+    @Test
+    fun aYearIsPickedWithOneTapEvenFromAnotherPage() {
+        val picked = mutableListOf<Int>()
+        show { YearDialog(2026, thisYear = 2026, onDismiss = {}, onPicked = { picked += it }) }
+        rule.onNodeWithText("2559–2570").assertIsDisplayed()
+        rule.onNodeWithContentDescription("ปี 2569").assertIsSelected()
+        rule.onNodeWithContentDescription("ปี 2568").performClick()
+
+        rule.onNodeWithContentDescription("ก่อนหน้า").performClick()
+        rule.onNodeWithText("2547–2558").assertIsDisplayed()
+        rule.onNodeWithContentDescription("ปี 2558").performClick()
+        assertEquals(listOf(2025, 2015), picked)
+    }
+
+    @Test
+    fun theYearsBeginOnThePageOfTheOneShown() {
+        show { YearDialog(2015, thisYear = 2026, onDismiss = {}, onPicked = {}) }
+        rule.onNodeWithText("2547–2558").assertIsDisplayed()
+        rule.onNodeWithContentDescription("ปี 2558").assertIsSelected()
+    }
+
+    /** All twelve on the screen, each with its whole name and large enough to hit. */
+    private fun assertMonthsFit() {
+        show { MonthDialog(YearMonth.of(2026, 11), thisMonth = YearMonth.of(2026, 12), onDismiss = {}, onPicked = {}) }
+        for (month in 1..12) {
+            val name = ThaiDate.monthYear(LocalDate.of(2026, month, 1))
+            rule.onNodeWithContentDescription(name).assertIsDisplayed().assertHeightIsAtLeast(48.dp).assertWidthIsAtLeast(48.dp)
+            rule.assertOnOneLine(ThaiDate.monthAbbr(YearMonth.of(2026, month)))
+        }
+        rule.onNodeWithText("ยกเลิก").assertIsDisplayed()
+    }
+
+    @Test
+    fun allMonthsFit() = assertMonthsFit()
+
+    @Test
+    @Config(qualifiers = "w320dp-h640dp-xhdpi", fontScale = 2f)
+    fun allMonthsFitWithTheLargestTextOnASmallPhone() = assertMonthsFit()
+
+    @Test
+    @Config(qualifiers = "w640dp-h360dp-land-xhdpi", fontScale = 1.3f)
+    fun allMonthsFitOnAPhoneOnItsSide() = assertMonthsFit()
 
     /** With a longer text for the month, the arrow to the next one would have no room left. */
     private fun assertMonthsCanBeChanged() {

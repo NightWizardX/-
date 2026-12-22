@@ -105,6 +105,50 @@ class PlanMathTest {
     }
 
     @Test
+    fun tomorrowsLimitIsWhatTomorrowWillShow() {
+        val expenses = listOf(Expense(1, 40_000, 1, "", at(d(2026, 11, 25))))
+        val bills = listOf(rent to 350_000L)
+        for (mode in LeftoverMode.values()) {
+            val p = plan.copy(mode = mode)
+            fun on(day: LocalDate) = PlanMath.status(p, bills, expenses, emptyList(), day)
+            var day = p.start
+            while (day.isBefore(p.end)) {
+                assertEquals("$mode $day", on(day.plusDays(1)).today!!.limit, on(day).tomorrowLimit)
+                assertEquals(day, on(day).days.last().date)
+                day = day.plusDays(1)
+            }
+            // Nothing to say about the day after the last one.
+            assertNull(on(p.end).tomorrowLimit)
+            assertNull(on(p.end.plusDays(1)).tomorrowLimit)
+            assertEquals(p.days, on(p.end.plusDays(1)).days.size)
+        }
+    }
+
+    /** Someone with 10,000 left sets up a plan on a day with things already recorded: those must not count twice. */
+    @Test
+    fun aNewPlanStartsWithTheMoneyThereWasBeforeTodaysRecords() {
+        val today = plan.start
+        val expenses = listOf(
+            Expense(1, 12_000, 1, "", at(today)),
+            Expense(2, 350_000, 1, "", at(today), billId = rent.id),
+            Expense(3, 77_700, 1, "", at(today), excluded = true), // a plan leaves it out, so nothing to add back
+            Expense(4, 99_999, 1, "", at(today.minusDays(1))),
+        )
+        val incomes = listOf(Income(1, 50_000, at(today)), Income(2, 99_999, at(today.minusDays(1))))
+        val start = PlanMath.startingMoney(1_000_000, today, expenses, incomes)
+        assertEquals(1_000_000L + 12_000 + 350_000 - 50_000, start)
+
+        // What is left of it after all that is what there is now.
+        val s = PlanMath.status(plan.copy(startingMoney = start, target = 0, reserve = 0), listOf(rent to 350_000L), expenses, incomes, today)
+        assertEquals(1_000_000L, s.today!!.left)
+        assertEquals(1_000_000L, s.saved)
+
+        // Received more today than there is left: what it was spent on isn't recorded.
+        assertEquals(0L, PlanMath.startingMoney(10_000, today, emptyList(), incomes))
+        assertEquals(1_000_000L, PlanMath.startingMoney(1_000_000, today, emptyList(), emptyList()))
+    }
+
+    @Test
     fun slipSuggestsTheUnpaidBillItPays() {
         val phone = Bill(2, "ค่าโทรศัพท์", 60_000)
         val gym = Bill(3, "ฟิตเนส", 60_000)

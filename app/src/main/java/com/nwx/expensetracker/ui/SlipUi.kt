@@ -11,6 +11,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -23,6 +24,7 @@ import androidx.compose.material.icons.materialPath
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -49,6 +51,7 @@ import com.nwx.expensetracker.data.SlipInfo
 import com.nwx.expensetracker.data.TIME_FORMAT
 import com.nwx.expensetracker.data.ThaiDate
 import com.nwx.expensetracker.data.toLocalDateTime
+import java.time.LocalDate
 
 /** Material's "Receipt" icon, which isn't in material-icons-core. */
 val ReceiptIcon: ImageVector by lazy {
@@ -177,9 +180,33 @@ fun BankPill(bank: Bank) {
     )
 }
 
+/**
+ * Fills the form in from a slip instead of typing. Stands beside the amount, the first thing a slip gives, or
+ * [wide] in a row of its own.
+ */
+@Composable
+internal fun SlipButton(onClick: () -> Unit, wide: Boolean, modifier: Modifier = Modifier) {
+    FilledTonalButton(
+        onClick = onClick,
+        modifier = modifier,
+        shape = RoundedCornerShape(16.dp),
+        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+    ) {
+        if (wide) {
+            Icon(ReceiptIcon, contentDescription = null)
+            Text("อ่านสลิป", modifier = Modifier.padding(start = 8.dp))
+        } else {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Icon(ReceiptIcon, contentDescription = null)
+                Text("อ่านสลิป", style = MaterialTheme.typography.labelMedium, maxLines = 1)
+            }
+        }
+    }
+}
+
 /** What was read from the slip, and whether the same payment seems to be recorded already. */
 @Composable
-fun SlipCard(info: SlipInfo, duplicate: Expense?, onPickAnother: () -> Unit, modifier: Modifier = Modifier) {
+internal fun SlipCard(info: SlipInfo, duplicate: Expense?, today: LocalDate, onPickAnother: () -> Unit, modifier: Modifier = Modifier) {
     val found = info.amount != null
     Card(
         modifier = modifier.fillMaxWidth(),
@@ -213,7 +240,7 @@ fun SlipCard(info: SlipInfo, duplicate: Expense?, onPickAnother: () -> Unit, mod
                     Icon(Icons.Filled.Warning, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp))
                     val t = d.time.toLocalDateTime()
                     Text(
-                        "มีรายการ ${Money.format(d.amount)} ${ThaiDate.relative(t.toLocalDate())} ${t.format(TIME_FORMAT)} น. อยู่แล้ว อาจเป็นสลิปเดิม",
+                        "มีรายการ ${Money.format(d.amount)} ${ThaiDate.relative(t.toLocalDate(), today)} ${t.format(TIME_FORMAT)} น. อยู่แล้ว อาจเป็นสลิปเดิม",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.error,
                     )

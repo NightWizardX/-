@@ -6,23 +6,21 @@ import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
-import androidx.compose.animation.togetherWith
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.TextFieldLineLimits
@@ -30,15 +28,17 @@ import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
+import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -60,13 +60,21 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.error
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
 import com.nwx.expensetracker.data.Bank
@@ -280,25 +288,24 @@ fun EditExpenseScreen(
         }
     }
 
-    // How this entry changes today's budget, shown under the amount while typing.
+    // What is left of today's budget, and how this entry changes it: shown under the amount from the start, so
+    // that nothing moves while typing.
     var impact by remember { mutableStateOf<BudgetImpact?>(null) }
     LaunchedEffect(amountText, dateTime, billId, excluded, original, loaded, today) {
-        val amount = Money.parse(amountText)
-        if (amount == null || !loaded || (expenseId != null && original == null)) {
-            impact = null
-            return@LaunchedEffect
+        if (!loaded || (expenseId != null && original == null)) return@LaunchedEffect
+        val draft = Money.parse(amountText)?.let { amount ->
+            delay(200)
+            Expense(
+                id = expenseId ?: 0L,
+                amount = amount,
+                categoryId = categoryId,
+                note = "",
+                time = dateTime.toMillis(),
+                billId = billId,
+                excluded = excluded,
+            )
         }
-        delay(200)
-        val draft = Expense(
-            id = expenseId ?: 0L,
-            amount = amount,
-            categoryId = categoryId,
-            note = "",
-            time = dateTime.toMillis(),
-            billId = billId,
-            excluded = excluded,
-        )
-        impact = readData { repo.plans.impact(today, original, draft) }
+        impact = readData { repo.plans.impact(today, original, draft ?: original) }
     }
 
     fun save() {
@@ -368,53 +375,60 @@ fun EditExpenseScreen(
                 .padding(padding)
                 .verticalScroll(scroll)
                 .padding(horizontal = sideMargin()),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            if (isNew) {
-                AnimatedContent(
-                    targetState = slip,
-                    transitionSpec = { (fadeIn() + expandVertically()) togetherWith (fadeOut() + shrinkVertically()) },
-                    contentKey = { it != null },
-                    label = "slip",
-                    modifier = Modifier.padding(top = 8.dp),
-                ) { info ->
-                    if (info == null) {
-                        FilledTonalButton(onClick = ::pickSlip, modifier = Modifier.fillMaxWidth()) {
-                            Icon(ReceiptIcon, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(8.dp))
-                            Text("อ่านจากรูปสลิปโอนเงิน")
-                        }
-                    } else {
-                        SlipCard(info, duplicate, onPickAnother = ::pickSlip)
-                    }
+            AnimatedVisibility(slip != null) {
+                slip?.let { SlipCard(it, duplicate, today, onPickAnother = ::pickSlip, modifier = Modifier.padding(top = 8.dp)) }
+            }
+            // Beside each other, unless the text is so large that little of the amount would be seen.
+            val stacked = LocalDensity.current.fontScale > 1.7f
+            val slipButton = isNew && slip == null
+            Row(
+                Modifier
+                    .padding(top = 4.dp)
+                    .height(IntrinsicSize.Min),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                OutlinedTextField(
+                    state = amountField,
+                    inputTransformation = MoneyInput,
+                    lineLimits = TextFieldLineLimits.SingleLine,
+                    label = { Text("จำนวนเงิน (บาท)") },
+                    prefix = { Text("฿ ", style = MaterialTheme.typography.headlineMedium) },
+                    textStyle = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold),
+                    isError = amountError,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Done),
+                    onKeyboardAction = { save() },
+                    modifier = Modifier
+                        .weight(1f)
+                        .focusRequester(amountFocus)
+                        .semantics { if (amountError) error(NO_AMOUNT) },
+                )
+                if (slipButton && !stacked) {
+                    // As high as the box beside it, which begins below the upper half of its label.
+                    val label = with(LocalDensity.current) { MaterialTheme.typography.bodySmall.lineHeight.toDp() }
+                    SlipButton(
+                        onClick = ::pickSlip,
+                        wide = false,
+                        modifier = Modifier
+                            .padding(top = label / 2)
+                            .fillMaxHeight(),
+                    )
                 }
             }
-            OutlinedTextField(
-                state = amountField,
-                inputTransformation = MoneyInput,
-                lineLimits = TextFieldLineLimits.SingleLine,
-                label = { Text("จำนวนเงิน (บาท)") },
-                prefix = { Text("฿ ", style = MaterialTheme.typography.headlineMedium) },
-                textStyle = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold),
-                isError = amountError,
-                supportingText = { if (amountError) Text("กรุณาใส่จำนวนเงินที่มากกว่า 0") },
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Done),
-                onKeyboardAction = { save() },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = if (isNew) 0.dp else 8.dp)
-                    .focusRequester(amountFocus),
-            )
-            impact?.let { impactMessage(it) }?.let { (text, warn) ->
-                Text(
+            val note = if (amountError) NO_AMOUNT to true else impact?.let { budgetNote(it, billId != null, excluded) }
+            note?.let { (text, warn) ->
+                FactsText(
                     text,
                     style = MaterialTheme.typography.bodyMedium,
                     color = if (warn) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
                     fontWeight = if (warn) FontWeight.SemiBold else FontWeight.Normal,
+                    // A screen reader says a warning as soon as it is there.
+                    modifier = Modifier.semantics { if (warn) liveRegion = LiveRegionMode.Polite },
                 )
             }
+            if (slipButton && stacked) SlipButton(::pickSlip, wide = true, modifier = Modifier.fillMaxWidth())
 
-            FormHeading("หมวดหมู่")
             val choosable = categories?.filter { !it.hidden || it.id == categoryId }
             if (choosable?.isEmpty() == true) {
                 Text(
@@ -423,57 +437,36 @@ fun EditExpenseScreen(
                     color = MaterialTheme.colorScheme.error,
                 )
             }
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                choosable.orEmpty().forEach { cat ->
-                    FilterChip(
-                        selected = cat.id == categoryId,
-                        onClick = { categoryId = cat.id },
-                        label = { Text("${cat.emoji} ${cat.name}") },
-                    )
-                }
-            }
+            CategoryGrid(choosable.orEmpty(), categoryId, onSelect = { categoryId = it })
 
-            val choices = budget
-            if (choices != null && (choices.hasPlan || billId != null || excluded)) {
-                FormHeading("งบรายวัน")
-                // The plan's bills, and the bill this already pays if that one isn't in the plan.
-                val bills = choices.planBills + choices.allBills.filter { b -> b.id == billId && choices.planBills.none { it.id == b.id } }
-                Column {
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        bills.forEach { b ->
-                            FilterChip(
-                                selected = billId == b.id,
-                                onClick = {
-                                    billId = if (billId == b.id) null else b.id
-                                    if (billId != null) excluded = false
-                                    billFromSlip = false
-                                },
-                                label = { Text("จ่ายบิล: ${b.name}") },
-                            )
-                        }
-                        FilterChip(
-                            selected = excluded,
-                            onClick = {
-                                excluded = !excluded
-                                if (excluded) billId = null
+            Column {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    WhenChip(
+                        dateTime = dateTime,
+                        today = today,
+                        onDay = { dateTime = dateTime.with(it) },
+                        onOtherDay = { showDate = true },
+                        onTime = { showTime = true },
+                    )
+                    val choices = budget
+                    if (choices != null && (choices.hasPlan || billId != null || excluded)) {
+                        BudgetChip(
+                            // The plan's bills, and the bill this already pays if that one isn't in the plan.
+                            bills = choices.planBills + choices.allBills.filter { b -> b.id == billId && choices.planBills.none { it.id == b.id } },
+                            billId = billId,
+                            excluded = excluded,
+                            isToday = expenseDate == today,
+                            onChoose = { bill, leaveOut ->
+                                billId = bill
+                                excluded = leaveOut
                                 billFromSlip = false
                             },
-                            label = { Text("ไม่นับในงบ") },
                         )
                     }
+                }
+                if (billId != null && billFromSlip) {
                     Text(
-                        when {
-                            billId != null && billFromSlip -> "เลือกบิลนี้ให้จากสลิป แตะอีกครั้งถ้าไม่ใช่ · ไม่ลดลิมิตรายวัน เพราะกันเงินไว้ให้บิลแล้ว"
-                            billId != null -> "ไม่ลดลิมิตรายวัน เพราะกันเงินไว้ให้บิลนี้แล้ว"
-                            excluded -> "ไม่ลดลิมิตรายวัน เช่น จ่ายบิลบัตรเครดิตที่บันทึกตอนรูดไปแล้ว"
-                            else -> "นับในลิมิตรายวัน"
-                        },
+                        "เลือกบิลนี้ให้จากสลิป ถ้าไม่ใช่ แตะเพื่อเปลี่ยน",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -493,27 +486,6 @@ fun EditExpenseScreen(
                 onKeyboardAction = { save() },
                 modifier = Modifier.fillMaxWidth(),
             )
-
-            FormHeading("วันและเวลา")
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                val yesterday = today.minusDays(1)
-                FilterChip(selected = expenseDate == today, onClick = { dateTime = dateTime.with(today) }, label = { Text("วันนี้") })
-                FilterChip(selected = expenseDate == yesterday, onClick = { dateTime = dateTime.with(yesterday) }, label = { Text("เมื่อวาน") })
-                val other = expenseDate != today && expenseDate != yesterday
-                FilterChip(
-                    selected = other,
-                    onClick = { showDate = true },
-                    label = { Text(if (other) ThaiDate.short(expenseDate) else "เลือกวัน") },
-                    leadingIcon = { Icon(Icons.Filled.DateRange, contentDescription = null, modifier = Modifier.size(FilterChipDefaults.IconSize)) },
-                )
-                AssistChip(
-                    onClick = { showTime = true },
-                    label = { Text("เวลา ${dateTime.format(TIME_FORMAT)} น.") },
-                )
-            }
             Spacer(Modifier.height(8.dp))
         }
     }
@@ -564,20 +536,115 @@ fun EditExpenseScreen(
     }
 }
 
-@Composable
-private fun FormHeading(text: String) =
-    Text(text, style = MaterialTheme.typography.titleSmall, modifier = Modifier.semantics { heading() })
+private const val NO_AMOUNT = "กรุณาใส่จำนวนเงินที่มากกว่า 0"
 
-/** The line under the amount: how this entry changes today's budget. Second: whether it is a warning. */
-private fun impactMessage(impact: BudgetImpact): Pair<String, Boolean>? {
+/**
+ * The line under the amount: how this entry changes today's budget, or what is left of that while it changes
+ * nothing. Second: whether it is a warning. [paysBill], [excluded]: why it may not change anything.
+ */
+internal fun budgetNote(impact: BudgetImpact, paysBill: Boolean, excluded: Boolean): Pair<String, Boolean> {
     val before = impact.before
     val after = impact.after
+    val unchanged = after.limit == before.limit && after.spent == before.spent
+    val tomorrow = impact.tomorrowLimit
     return when {
-        after.remaining < 0 && after.remaining < before.remaining ->
-            "เกินลิมิตวันนี้ ${Money.format(-after.remaining)}" +
-                (impact.tomorrowLimit?.let { " · พรุ่งนี้ใช้ได้วันละ ${Money.format(it)}" } ?: " · วันนี้เป็นวันสุดท้ายของรอบ") to true
-        after.limit != before.limit -> "ลิมิตวันนี้ ${Money.format(before.limit)} → ${Money.format(after.limit)}" to (after.limit < before.limit)
+        unchanged && after.remaining < 0 -> "วันนี้ใช้เกินงบแล้ว ${Money.format(-after.remaining)}" to true
+        unchanged -> when {
+            paysBill -> "ใช้เงินที่กันไว้ให้บิล วันนี้ยังใช้ได้อีก "
+            excluded -> "ไม่นับในงบ วันนี้ยังใช้ได้อีก "
+            else -> "วันนี้ใช้ได้อีก "
+        } + Money.format(after.remaining) to false
+        after.remaining < 0 -> "เกินงบวันนี้ ${Money.format(-after.remaining)} · " + when (tomorrow) {
+            null -> "วันนี้เป็นวันสุดท้ายของรอบ"
+            0L -> "เงินใช้ของรอบนี้จะหมด"
+            else -> "พรุ่งนี้ใช้ได้ ${Money.format(tomorrow)}"
+        } to true
         after.spent != before.spent -> "หลังบันทึก วันนี้ใช้ได้อีก ${Money.format(after.remaining)}" to false
-        else -> null
+        // An expense of an earlier day, or a bill that costs more than was put aside for it.
+        else -> "งบวันนี้ ${Money.format(before.limit)} → ${Money.format(after.limit)}" to (after.limit < before.limit)
+    }
+}
+
+/** When it was paid: nearly always just now, so everything else is in a menu. */
+@Composable
+private fun WhenChip(dateTime: LocalDateTime, today: LocalDate, onDay: (LocalDate) -> Unit, onOtherDay: () -> Unit, onTime: () -> Unit) {
+    val day = dateTime.toLocalDate()
+    val yesterday = today.minusDays(1)
+    MenuChip("${ThaiDate.brief(day, today)} ${dateTime.format(TIME_FORMAT)} น.", standsOut = day != today, icon = Icons.Filled.DateRange) { choice ->
+        choice("วันนี้", null, day == today) { onDay(today) }
+        choice("เมื่อวาน", null, day == yesterday) { onDay(yesterday) }
+        choice("เลือกวันอื่น", null, day != today && day != yesterday, onOtherDay)
+        choice("เปลี่ยนเวลา", null, false, onTime)
+    }
+}
+
+/** Whether the money is today's to spend, was put aside for a bill, or isn't part of the budget. */
+@Composable
+private fun BudgetChip(bills: List<Bill>, billId: Long?, excluded: Boolean, isToday: Boolean, onChoose: (billId: Long?, excluded: Boolean) -> Unit) {
+    val counted = if (isToday) "นับในงบวันนี้" else "นับในงบรายวัน"
+    val bill = bills.firstOrNull { it.id == billId }
+    val label = when {
+        bill != null -> "จ่ายบิล: ${bill.name}"
+        excluded -> "ไม่นับในงบ"
+        else -> counted
+    }
+    MenuChip(label, standsOut = bill != null || excluded) { choice ->
+        choice(counted, null, bill == null && !excluded) { onChoose(null, false) }
+        bills.forEach { b -> choice("จ่ายบิล: ${b.name}", "ใช้เงินที่กันไว้ให้บิลนี้", b == bill) { onChoose(b.id, false) } }
+        choice("ไม่นับในงบ", "เช่น จ่ายบัตรเครดิตที่บันทึกตอนรูดไปแล้ว", excluded) { onChoose(null, true) }
+    }
+}
+
+/**
+ * A chip that says what is chosen, and opens a menu to change it. It [standsOut] while that isn't what is
+ * chosen most of the time. [choices] gets a function that adds one to the menu: its name, an explanation,
+ * whether it is chosen now, and what choosing it does.
+ */
+@Composable
+private fun MenuChip(
+    label: String,
+    standsOut: Boolean,
+    icon: ImageVector? = null,
+    choices: @Composable (choice: @Composable (String, String?, Boolean, () -> Unit) -> Unit) -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    var open by remember { mutableStateOf(false) }
+    Box {
+        AssistChip(
+            onClick = { open = true },
+            label = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            leadingIcon = icon?.let { { Icon(it, contentDescription = null, modifier = Modifier.size(AssistChipDefaults.IconSize)) } },
+            trailingIcon = { Icon(Icons.Filled.ArrowDropDown, contentDescription = null, modifier = Modifier.size(AssistChipDefaults.IconSize)) },
+            colors = if (standsOut) {
+                AssistChipDefaults.assistChipColors(
+                    containerColor = cs.secondaryContainer,
+                    labelColor = cs.onSecondaryContainer,
+                    leadingIconContentColor = cs.onSecondaryContainer,
+                    trailingIconContentColor = cs.onSecondaryContainer,
+                )
+            } else {
+                AssistChipDefaults.assistChipColors()
+            },
+            border = if (standsOut) null else AssistChipDefaults.assistChipBorder(enabled = true),
+            modifier = Modifier.semantics { role = Role.DropdownList },
+        )
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            choices { name, explanation, chosen, onChoose ->
+                DropdownMenuItem(
+                    text = {
+                        Column {
+                            Text(name)
+                            if (explanation != null) Text(explanation, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                        }
+                    },
+                    onClick = {
+                        open = false
+                        onChoose()
+                    },
+                    trailingIcon = if (chosen) { { Icon(Icons.Filled.Check, contentDescription = null) } } else null,
+                    modifier = Modifier.semantics { selected = chosen },
+                )
+            }
+        }
     }
 }

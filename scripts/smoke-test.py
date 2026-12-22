@@ -8,6 +8,7 @@ phones, and all its parts together:
 - The shortcut on the app's icon opens a new expense. What is typed there is not lost when Android
   closes the app in the background.
 - A slip that another app shares is read.
+- After the third expense, and not before, the app asks whether it should be locked.
 - Once a PIN is set the app opens locked, shows nothing, and takes no other PIN.
 - Neither what was typed nor the PIN can be read in the app's files or its log.
 - After an update from a version that didn't encrypt its data, what was recorded there is still there,
@@ -177,12 +178,11 @@ def open_old_form():
 
 
 def record(amount, open_form=open_form):
-    """Records an expense, from the first screen and back to it."""
+    """Records an expense, from the first screen, which comes back and shows what has been spent this month."""
     open_form()
     fill_in("จำนวนเงิน (บาท)", amount)
     fill_in("บันทึกช่วยจำ (ไม่บังคับ)", NOTE)
     tap("บันทึก")
-    wait_for(f"฿{amount}")
 
 
 def start(intent):
@@ -300,6 +300,7 @@ def update(old_apk, apk):
     adb("install", old_apk, timeout=300)
     start(FROM_ICON)
     record("20", open_old_form)
+    wait_for("฿20")
     if not files_that_tell():
         raise Failure("the old version's files tell nothing, so looking into those of the new one proves nothing")
     open_old_form()
@@ -308,8 +309,7 @@ def update(old_apk, apk):
     adb("logcat", "-b", "all", "-c", must_work=False)
     adb("install", "-r", apk, timeout=300)
     start(FROM_ICON)
-    tap("ไว้ทีหลัง", timeout=120)
-    wait_for("฿20")
+    wait_for("฿20", timeout=120)
     check_log()
     check_files()
     close()
@@ -326,12 +326,13 @@ def use(apk, old_apk=None):
     step("Installing")
     prepare(apk)
 
-    step("First start: offers the lock")
+    step("First start")
     start(FROM_ICON)
-    tap("ไว้ทีหลัง", timeout=120)
+    wait_for("บันทึกรายจ่าย", timeout=120)
 
     step("Recording an expense")
     record("90")
+    wait_for("฿90")
 
     step("Closing and opening the app: the expense is still there")
     close()
@@ -361,9 +362,16 @@ def use(apk, old_apk=None):
     wait_for("35", timeout=240, kind="EditText")
     wait_for("กสิกรไทย")
 
-    step("Setting a PIN")
+    step("Recording two more: now the app offers the lock")
     close()
     start(FROM_ICON)
+    record("7")
+    wait_for("฿97")
+    record("3")
+    tap("ไว้ทีหลัง")
+    wait_for("฿100")
+
+    step("Setting a PIN")
     tap("ตั้งค่า")
     tap("ล็อกแอปและความปลอดภัย")
     tap("ตั้ง PIN และเปิดล็อก")
@@ -383,7 +391,7 @@ def use(apk, old_apk=None):
     if shown:
         raise Failure(f"the locked app shows {', '.join(shown)}")
     enter_pin(PIN)
-    wait_for("฿90")
+    wait_for("฿100")
 
     step("Looking into the app's log and files")
     check_log()

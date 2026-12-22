@@ -106,6 +106,8 @@ data class PlanStatus(
     val days: List<DayBudget>,
     /** Today's budget; null when today is not in the period. */
     val today: DayBudget?,
+    /** Tomorrow's limit if nothing more is spent today; null on the period's last day, and when today is outside it. */
+    val tomorrowLimit: Long?,
     val finished: Boolean,
     /** Starting money + income − bills − target − reserve: what the whole period may spend. */
     val forSpending: Long,
@@ -163,13 +165,16 @@ object PlanMath {
             bills = billStatus.map { PlannedBill(it.bill.name, it.planned.coerceAtLeast(0), it.paidOn, it.paid) },
             mode = plan.mode,
         )
-        val days = if (today.isBefore(plan.start)) emptyList() else DailyBudget.history(savings, today, spentByDay, incomeByDay)
+        val tomorrow = today.plusDays(1)
+        val withTomorrow = if (today.isBefore(plan.start)) emptyList() else DailyBudget.history(savings, tomorrow, spentByDay, incomeByDay)
+        val days = withTomorrow.filter { it.date != tomorrow }
         return PlanStatus(
             plan = plan,
             bills = billStatus,
             incomes = planIncomes,
             days = days,
             today = if (today in plan) days.last() else null,
+            tomorrowLimit = withTomorrow.lastOrNull()?.takeIf { it.date == tomorrow }?.limit,
             finished = today.isAfter(plan.end),
             forSpending = forSpending(plan, billStatus.sumOf { if (it.isPaid) it.paid else it.planned }, incomeByDay.values.sum()),
             saved = DailyBudget.saved(savings, spentByDay, incomeByDay),
@@ -191,12 +196,25 @@ object PlanMath {
     ): BudgetImpact? {
         if (today !in plan) return null
         val changed = expenses.filter { before == null || it.id != before.id } + listOfNotNull(after)
-        val was = status(plan, bills, expenses, incomes, today).today ?: return null
-        val now = status(plan, bills, changed, incomes, today).today ?: return null
-        val tomorrow = today.plusDays(1)
-        val tomorrowLimit = if (tomorrow in plan) status(plan, bills, changed, incomes, tomorrow).today?.limit else null
-        return BudgetImpact(was, now, tomorrowLimit)
+        val was = status(plan, bills, expenses, incomes, today)
+        val now = status(plan, bills, changed, incomes, today)
+        return BudgetImpact(was.today ?: return null, now.today ?: return null, now.tomorrowLimit)
     }
+
+    /**
+     * The money a plan beginning [today] starts with, for someone who has [now] left at this moment. What is
+     * already recorded today counts in the plan too, so that spending is added back and money received is
+     * taken off again: otherwise both would count twice. Not below 0: then some of today's spending isn't
+     * recorded yet.
+     */
+    fun startingMoney(now: Long, today: LocalDate, expenses: List<Expense>, incomes: List<Income>): Long =
+        (now + spentOn(today, expenses) - receivedOn(today, incomes)).coerceAtLeast(0)
+
+    /** Everything recorded on [day] that a plan counts: spending and bills, but not what is left out of the budget. */
+    fun spentOn(day: LocalDate, expenses: List<Expense>): Long =
+        expenses.filter { !it.excluded && it.date() == day }.sumOf { it.amount }
+
+    fun receivedOn(day: LocalDate, incomes: List<Income>): Long = incomes.filter { it.date() == day }.sumOf { it.amount }
 
     /**
      * Average spent per day over the 30 days before [today], leaving out fixed costs, bill payments

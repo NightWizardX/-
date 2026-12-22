@@ -12,6 +12,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -136,14 +137,39 @@ fun AnimatedMoney(
     }
     val shown = from[0] + ((value - from[0]) * progress.value.toDouble()).roundToLong()
     lastShown[0] = shown
+    // With satang all the way if it ends with some, and else without: they would come and go.
+    val showSatang = value % 100 != 0L
     Text(
-        text = if (compact) Money.compact(shown) else Money.format(shown),
+        text = if (compact) Money.compact(shown, showSatang) else Money.format(shown, showSatang),
         style = style,
         color = color,
         // A screen reader reads the amount itself, not the numbers on the way there.
         modifier = modifier.clearAndSetSemantics { text = AnnotatedString(if (compact) Money.compact(value) else Money.format(value)) },
     )
 }
+
+/**
+ * Short facts with " · " between them, like "งบวันนี้ ฿494 · ใช้ไป ฿157". One that has no room left on a line goes
+ * to the next as a whole: with large text an amount stays beside the words that say what it is.
+ */
+@Composable
+internal fun FactsText(text: String, style: TextStyle, color: Color, modifier: Modifier = Modifier, fontWeight: FontWeight? = null) {
+    val measurer = rememberTextMeasurer()
+    val look = style.copy(fontWeight = fontWeight ?: style.fontWeight)
+    BoxWithConstraints(modifier) {
+        val room = constraints.maxWidth
+        val lines = remember(text, look, room, measurer) {
+            breakBetweenFacts(text) { measurer.measure(it, look).size.width <= room }
+        }
+        Text(lines, style = look, color = color)
+    }
+}
+
+/** [text] with a new line instead of a " · " wherever the next fact no longer [fits] on the line. */
+internal fun breakBetweenFacts(text: String, fits: (line: String) -> Boolean): String =
+    text.split(" · ").reduce { lines, fact ->
+        if (fits("${lines.substringAfterLast('\n')} · $fact")) "$lines · $fact" else "$lines\n$fact"
+    }
 
 /** Goes from 0 to 1 once for each [content] of a chart: not again when that is scrolled or navigated back to. */
 @Composable
@@ -194,11 +220,11 @@ fun BarChart(
         fun describe(i: Int): String {
             val limit = limits?.getOrNull(i)
             val amount = Money.format(bars[i].value)
-            return "${bars[i].detail}: " + if (limit != null) "ใช้ $amount · ลิมิต ${Money.format(limit)}" else amount
+            return "${bars[i].detail}: " + if (limit != null) "ใช้ $amount · งบ ${Money.format(limit)}" else amount
         }
-        Text(
+        FactsText(
             text = selected?.let(::describe) ?: if (limits != null) {
-                "เส้น = ลิมิตของวัน · แท่งสีแดง = ใช้เกิน · แตะแท่งเพื่อดูยอด"
+                "เส้น = งบของวัน · แท่งสีแดง = ใช้เกิน · แตะแท่งเพื่อดูยอด"
             } else {
                 "เส้นประ = ค่าเฉลี่ย ${Money.format(average)}/$per · แตะแท่งเพื่อดูยอด"
             },

@@ -63,7 +63,6 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.nwx.expensetracker.data.Bill
 import com.nwx.expensetracker.data.Cycle
@@ -77,7 +76,6 @@ import com.nwx.expensetracker.data.PlanStatus
 import com.nwx.expensetracker.data.Repository
 import com.nwx.expensetracker.data.ThaiDate
 import com.nwx.expensetracker.data.startMillis
-import com.nwx.expensetracker.data.toLocalDateTime
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.time.DayOfWeek
@@ -129,8 +127,6 @@ private class PlanContext(
     val incomes: List<Income>,
     /** What the user usually spends per day; null without enough history. */
     val usual: Long?,
-    /** Spending already recorded today, which a plan starting today counts. */
-    val spentToday: Long,
 )
 
 /**
@@ -169,17 +165,13 @@ fun PlanEditScreen(repo: Repository, planId: Long?, today: LocalDate, onDone: ()
         val existing = planId?.let { id -> all.firstOrNull { it.id == id } }
         val start = existing?.start ?: today
         val until = start.plusDays(Plan.MAX_DAYS.toLong())
-        val expenses = repo.expenses(start.startMillis(), until.startMillis())
         PlanContext(
             existing = existing,
             current = if (planId == null) all.firstOrNull { today in it } else null,
             nextStart = all.filter { it.id != planId && it.start.isAfter(start) }.minOfOrNull { it.start },
-            expenses = expenses,
+            expenses = repo.expenses(start.startMillis(), until.startMillis()),
             incomes = repo.plans.incomes(start.startMillis(), until.startMillis()),
             usual = repo.plans.usualDailySpending(today),
-            spentToday = expenses
-                .filter { !it.excluded && it.billId == null && it.time.toLocalDateTime().toLocalDate() == today }
-                .sumOf { it.amount },
         )
     }
 
@@ -259,8 +251,11 @@ fun PlanEditScreen(repo: Repository, planId: Long?, today: LocalDate, onDone: ()
     }
     val planBills = filledBills.mapNotNull { r -> Money.parse(r.amount)?.let { Bill(id = r.id, name = r.name.trim(), amount = it) } }
     val billsTotal = planBills.sumOf { it.amount }
-    val draft = if (money != null && target != null && reserve != null) {
-        Plan(planId ?: 0L, start, end, cycle, money, target, reserve, mode)
+    // A new plan is given what there is now. What was recorded earlier today counts in it as well, so it
+    // begins with what there was before that.
+    val startingMoney = if (isNew && c != null) money?.let { PlanMath.startingMoney(it, today, c.expenses, c.incomes) } else money
+    val draft = if (startingMoney != null && target != null && reserve != null) {
+        Plan(planId ?: 0L, start, end, cycle, startingMoney, target, reserve, mode)
     } else {
         null
     }
@@ -413,14 +408,13 @@ fun PlanEditScreen(repo: Repository, planId: Long?, today: LocalDate, onDone: ()
             }
 
             FormSection(if (isNew) "ตอนนี้มีเงินใช้ได้เท่าไร" else "เงินตั้งต้นของรอบ") {
-                val spentToday = c?.spentToday ?: 0L
                 MoneyField(
                     state = moneyField,
-                    label = "เงินที่มี (ไม่รวมเงินเก็บ)",
+                    label = if (isNew) "เงินที่มีตอนนี้ (ไม่รวมเงินเก็บ)" else "เงินที่มี (ไม่รวมเงินเก็บ)",
                     isError = showErrors && money == null,
                     supporting = when {
                         showErrors && money == null -> "ใส่จำนวนเงินที่มากกว่า 0"
-                        isNew && spentToday > 0 -> "บวกรายจ่ายวันนี้ที่บันทึกแล้ว (${Money.format(spentToday)}) กลับเข้าไปด้วย เพราะนับอยู่ในแผนนี้"
+                        isNew && c != null -> recordedToday(PlanMath.spentOn(today, c.expenses), PlanMath.receivedOn(today, c.incomes))
                         else -> null
                     },
                     modifier = Modifier.focusRequester(moneyFocus),
@@ -488,7 +482,7 @@ fun PlanEditScreen(repo: Repository, planId: Long?, today: LocalDate, onDone: ()
                 ModeOption(
                     selected = mode == LeftoverMode.SAVE,
                     title = "เก็บเพิ่ม",
-                    description = "วันไหนใช้ไม่หมด ส่วนที่เหลือกลายเป็นเงินเก็บทันที ลิมิตวันถัดไปเท่าเดิม",
+                    description = "วันไหนใช้ไม่หมด ส่วนที่เหลือกลายเป็นเงินเก็บทันที งบวันถัดไปเท่าเดิม",
                     onClick = { mode = LeftoverMode.SAVE },
                 )
             }
@@ -511,6 +505,15 @@ fun PlanEditScreen(repo: Repository, planId: Long?, today: LocalDate, onDone: ()
     }
 }
 
+/** Why what was recorded today need not be added to the money there is now, or taken off it; null when there is nothing. */
+private fun recordedToday(spent: Long, received: Long): String? {
+    val recorded = listOfNotNull(
+        "รายจ่าย ${Money.format(spent)}".takeIf { spent > 0 },
+        "เงินเข้า ${Money.format(received)}".takeIf { received > 0 },
+    )
+    return if (recorded.isEmpty()) null else "ใส่ยอดที่เหลืออยู่ตอนนี้ได้เลย ${recorded.joinToString(" และ")} ที่บันทึกไว้วันนี้ แอปคิดให้เอง"
+}
+
 /** The daily limit the form gives, whether the plan works at all, and how it compares with usual spending. */
 @Composable
 private fun PlanPreview(
@@ -528,7 +531,7 @@ private fun PlanPreview(
     }
     val p = status.forSpending
     // For a new plan: the target that leaves the usual daily spending, if that means lowering it.
-    val suggested = if (isNew && usual != null) PlanMath.targetFor(usual, draft, billsTotal, 0)?.takeIf { it < draft.target } else null
+    val suggested = if (isNew && usual != null) PlanMath.targetFor(usual, draft, billsTotal, status.incomes.sumOf { it.amount })?.takeIf { it < draft.target } else null
     if (p <= 0) {
         Text(
             if (p == 0L) "ไม่เหลือเงินให้ใช้เลย หลังกันบิล เป้า และเงินสำรอง"
@@ -541,12 +544,13 @@ private fun PlanPreview(
     }
     val day = status.today
     val (label, amount) = when {
-        day != null -> (if (isNew) "ใช้ได้วันละ" else "ลิมิตวันนี้") to day.limit
+        day != null -> (if (isNew) "ใช้ได้วันละ" else "งบวันนี้") to day.limit
         status.finished -> "รอบนี้เก็บได้" to status.saved
         else -> "ใช้ได้วันละ" to p / draft.days
     }
-    Row(verticalAlignment = Alignment.Bottom) {
-        Column(Modifier.weight(1f)) {
+    // What the whole period has goes below the amount of a day where large text leaves no room beside it.
+    FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, itemVerticalAlignment = Alignment.Bottom) {
+        Column {
             Text(label, style = MaterialTheme.typography.labelLarge, color = cs.onSurfaceVariant)
             AnimatedMoney(
                 value = amount,
@@ -554,11 +558,10 @@ private fun PlanPreview(
                 color = cs.primary,
             )
         }
-        Text(
-            "ใช้ได้ทั้งรอบ ${Money.format(p)}\n${draft.days} วัน",
+        FactsText(
+            "ใช้ได้ทั้งรอบ ${Money.format(p)} · ${draft.days} วัน",
             style = MaterialTheme.typography.bodySmall,
             color = cs.onSurfaceVariant,
-            textAlign = TextAlign.End,
         )
     }
     val limit = day?.limit
@@ -572,7 +575,7 @@ private fun PlanPreview(
                 onTarget,
             )
         } else {
-            Text(
+            FactsText(
                 "ปกติใช้วันละ ${Money.format(usual)} · แผนนี้พอใช้ ✓",
                 style = MaterialTheme.typography.bodySmall,
                 color = cs.primary,

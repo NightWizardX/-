@@ -1,14 +1,13 @@
 package com.nwx.expensetracker.ui
 
 import android.widget.Toast
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.ScrollState
-import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -62,7 +61,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.semantics
@@ -73,7 +71,6 @@ import androidx.compose.ui.unit.dp
 import com.nwx.expensetracker.data.Bar
 import com.nwx.expensetracker.data.BillStatus
 import com.nwx.expensetracker.data.Cycle
-import com.nwx.expensetracker.data.DayBudget
 import com.nwx.expensetracker.data.Income
 import com.nwx.expensetracker.data.LeftoverMode
 import com.nwx.expensetracker.data.MAX_NOTE_LENGTH
@@ -116,92 +113,6 @@ internal fun savedText(status: PlanStatus): String {
     }
 }
 
-/** The card's emoji: how much of today's limit is used. */
-private fun planMood(day: DayBudget): String = when {
-    day.limit == 0L -> if (day.spent > 0) "😱" else "😶"
-    day.spent > day.limit -> "😱"
-    day.spent * 10 > day.limit * 8 -> "😬"
-    day.spent * 2 > day.limit -> "🙂"
-    else -> "😎"
-}
-
-/** "อีก 22 วันเงินเข้า · เป้า ฿3,000 ✓" */
-private fun planOutlook(status: PlanStatus, day: DayBudget): String = buildString {
-    append(if (day.daysLeft == 1) "พรุ่งนี้เงินเข้า" else "อีก ${day.daysLeft} วันเงินเข้า")
-    val target = status.plan.target
-    when {
-        day.left < 0 && target > 0 -> append(" · ขาดจากเป้า ${Money.format(-day.left)}")
-        day.left < 0 -> append(" · ใช้เกินแผน ${Money.format(-day.left)}")
-        target > 0 -> append(" · เป้า ${Money.format(target)} ✓")
-    }
-    if (day.savedExtra > 0) append(" · เก็บเพิ่มแล้ว ${Money.format(day.savedExtra)}")
-}
-
-/** While a plan runs: what is left to spend today, on the dashboard and the plan screen. */
-@Composable
-internal fun TodayBudgetCard(status: PlanStatus, onClick: (() -> Unit)? = null) {
-    val day = status.today ?: return
-    val cs = MaterialTheme.colorScheme
-    val onHero = cs.onPrimary
-    val over = day.remaining < 0
-    val ratio = when {
-        day.limit > 0 -> day.spent.toFloat() / day.limit
-        day.spent > 0 -> 1f
-        else -> 0f
-    }
-    // The color of the text → yellow from 80% of the limit → red once over it.
-    val barColor by animateColorAsState(
-        when {
-            over -> redBeside(onHero)
-            ratio >= 0.8f -> yellowBeside(onHero)
-            else -> onHero
-        },
-        label = "todayColor",
-    )
-    val shape = RoundedCornerShape(24.dp)
-    Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(shape)
-            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier),
-        shape = shape,
-        colors = CardDefaults.cardColors(containerColor = Color.Transparent),
-    ) {
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .background(Brush.linearGradient(listOf(cs.tertiary, cs.primary)))
-        ) {
-            Column(Modifier.padding(20.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        if (over) "วันนี้ใช้เกินลิมิต" else "วันนี้ใช้ได้อีก",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = onHero,
-                        modifier = Modifier.weight(1f),
-                    )
-                    MoodEmoji(planMood(day))
-                }
-                AnimatedMoney(
-                    value = abs(day.remaining),
-                    style = MaterialTheme.typography.displaySmall.copy(fontWeight = FontWeight.Bold),
-                    color = onHero,
-                )
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    "ลิมิตวันนี้ ${Money.format(day.limit)} · ใช้ไป ${Money.format(day.spent)}",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = onHero.copy(alpha = 0.9f),
-                )
-                Spacer(Modifier.height(10.dp))
-                Meter(ratio, color = barColor, track = onHero.copy(alpha = 0.25f), height = 10.dp)
-                Spacer(Modifier.height(10.dp))
-                Pill(planOutlook(status, day), onHero, bold = day.left < 0)
-            }
-        }
-    }
-}
-
 /** Shown on the dashboard until the user starts a plan or closes it. */
 @Composable
 internal fun PlanInviteCard(onStart: () -> Unit, onDismiss: () -> Unit) {
@@ -222,7 +133,7 @@ internal fun PlanInviteCard(onStart: () -> Unit, onDismiss: () -> Unit) {
             }
             Text(
                 "บอกเงินที่มี วันเงินเข้า บิล และเป้าที่อยากเก็บ แอปจะบอกทุกวันว่าใช้ได้อีกเท่าไร " +
-                    "ถ้าไม่ใช้เกินลิมิตของแต่ละวัน สิ้นรอบจะเก็บได้ตามเป้า",
+                    "ถ้าไม่ใช้เกินงบของแต่ละวัน สิ้นรอบจะเก็บได้ตามเป้า",
                 style = MaterialTheme.typography.bodyMedium,
                 modifier = Modifier.padding(end = 16.dp),
             )
@@ -261,7 +172,12 @@ internal fun PlanFinishedCard(
                 }
             }
             Spacer(Modifier.height(4.dp))
-            Text(savedText(status), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold)
+            FactsText(
+                savedText(status),
+                style = MaterialTheme.typography.bodyLarge,
+                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                fontWeight = FontWeight.SemiBold,
+            )
             if (onNewPlan != null || onOpen != null) {
                 Spacer(Modifier.height(12.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -372,6 +288,7 @@ fun PlanScreen(
     if (addingIncome && status != null) {
         val plan = status.plan
         IncomeDialog(
+            today = today,
             from = plan.start,
             to = minOf(today, plan.end),
             onDismiss = { addingIncome = false },
@@ -390,7 +307,7 @@ fun PlanScreen(
         AlertDialog(
             onDismissRequest = { deletingIncome = null },
             title = { Text("ลบเงินเข้า ${Money.format(income.amount)}?") },
-            text = { Text("ลิมิตรายวันจะคิดใหม่โดยไม่มีเงินก้อนนี้") },
+            text = { Text("งบของแต่ละวันจะคิดใหม่โดยไม่มีเงินก้อนนี้") },
             confirmButton = {
                 TextButton(onClick = {
                     deletingIncome = null
@@ -440,7 +357,7 @@ private fun NoPlanYet(modifier: Modifier, onNewPlan: () -> Unit) {
         Spacer(Modifier.height(8.dp))
         Text(
             "บอกเงินที่มีตอนนี้ วันเงินเข้า บิล และเป้าที่อยากเก็บ แอปจะคิดให้ว่าแต่ละวันใช้ได้เท่าไร " +
-                "ถ้าไม่ใช้เกินลิมิตของแต่ละวัน สิ้นรอบจะเก็บได้ตามเป้า",
+                "ถ้าไม่ใช้เกินงบของแต่ละวัน สิ้นรอบจะเก็บได้ตามเป้า",
             textAlign = TextAlign.Center,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -473,7 +390,7 @@ private fun PlanDetails(
     ) {
         Column {
             Text("รอบ ${planRange(plan)}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-            Text(
+            FactsText(
                 buildString {
                     when {
                         day != null -> append("วันที่ ${plan.days - day.daysLeft + 1} จาก ${plan.days}")
@@ -493,27 +410,17 @@ private fun PlanDetails(
             status.finished -> Appear { PlanFinishedCard(status, onNewPlan = if (data.isLatest) onNewPlan else null, showRange = false) }
         }
 
+        // The card above has said what is wrong; this is what can be done about it.
         if (day != null && day.left < 0) {
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(20.dp),
-                colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.errorContainer,
-                    contentColor = MaterialTheme.colorScheme.onErrorContainer,
-                ),
-            ) {
-                Column(Modifier.padding(16.dp)) {
-                    Text("เงินสำหรับใช้ของรอบนี้หมดแล้ว", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                    Text(
-                        "ใช้เกินแผนไป ${Money.format(-day.left)} ถ้าไม่มีเงินเข้าเพิ่ม เงินเก็บรอบนี้จะต่ำกว่าเป้า " +
-                            "บันทึกเงินเข้าถ้ามี หรือปรับเป้าและเงินสำรองของรอบนี้",
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(onClick = onAddIncome) { Text("+ เงินเข้า") }
-                        OutlinedButton(onClick = onEdit) { Text("ปรับแผน") }
-                    }
+            SectionCard(title = "ทางเลือกตอนนี้") {
+                Text(
+                    "บันทึกเงินเข้าถ้ามี หรือปรับเป้าและเงินสำรองของรอบนี้ แล้วแอปจะคิดงบของวันที่เหลือให้ใหม่",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                Spacer(Modifier.height(8.dp))
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = onAddIncome) { Text("บันทึกเงินเข้า") }
+                    OutlinedButton(onClick = onEdit) { Text("ปรับแผน") }
                 }
             }
         }
@@ -521,7 +428,7 @@ private fun PlanDetails(
         MoneyCard(status)
 
         if (status.days.isNotEmpty()) {
-            SectionCard(title = "ลิมิตเทียบกับที่ใช้จริง") {
+            SectionCard(title = "งบแต่ละวันเทียบกับที่ใช้จริง") {
                 val days = status.days
                 val bars = remember(days) {
                     val step = if (days.size <= 10) 1 else (days.size + 6) / 7
@@ -538,7 +445,7 @@ private fun PlanDetails(
             }
             status.bills.forEach { BillStatusRow(it) }
             Text(
-                "ตอนบันทึกรายจ่าย เลือก \"จ่ายบิล\" แล้วรายการนั้นจะไม่ลดลิมิตรายวัน",
+                "ตอนบันทึกรายจ่าย เลือก \"จ่ายบิล\" แล้วรายการนั้นจะไม่ลดงบรายวัน",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(top = 6.dp),
@@ -548,7 +455,7 @@ private fun PlanDetails(
         SectionCard(title = "เงินเข้าระหว่างรอบ") {
             if (status.incomes.isEmpty()) {
                 Text(
-                    "ยังไม่มี · เงินที่ได้ระหว่างรอบ เช่น งานเสริม ทำให้ลิมิตเพิ่มตั้งแต่วันที่ได้รับ " +
+                    "ยังไม่มี · เงินที่ได้ระหว่างรอบ เช่น งานเสริม ทำให้งบรายวันเพิ่มตั้งแต่วันที่ได้รับ " +
                         "ส่วนเงินเดือนที่เริ่มรอบใหม่ ให้เริ่มรอบใหม่แทน",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -697,6 +604,7 @@ private fun BillStatusRow(b: BillStatus) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun IncomeDialog(
+    today: LocalDate,
     from: LocalDate,
     to: LocalDate,
     onDismiss: () -> Unit,
@@ -731,11 +639,11 @@ private fun IncomeDialog(
                 )
                 AssistChip(
                     onClick = { picking = true },
-                    label = { Text(ThaiDate.relative(date)) },
+                    label = { Text(ThaiDate.relative(date, today)) },
                     leadingIcon = { Icon(Icons.Filled.DateRange, contentDescription = null) },
                 )
                 Text(
-                    "ลิมิตรายวันเพิ่มขึ้นตั้งแต่วันที่ได้รับ",
+                    "งบรายวันเพิ่มขึ้นตั้งแต่วันที่ได้รับ",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

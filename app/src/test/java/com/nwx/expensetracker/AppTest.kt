@@ -333,10 +333,19 @@ class AppTest {
         assertTrue(isShown(DASHBOARD))
     }
 
+    /** Not before the app has been of any use: after the third expense. */
     @Test
     fun theLockIsOfferedOnce() {
         lock.asked = false
+        addExpenses(2)
         start()
+        waitFor("฿20")
+        assertFalse(isShown("ล็อกแอปด้วย PIN ไหม?"))
+
+        rule.onNodeWithContentDescription(ADD).performClick()
+        waitFor(NOTE)
+        rule.onNodeWithText("จำนวนเงิน (บาท)", substring = true).performTextInput("7")
+        rule.onNodeWithText("บันทึก").performClick()
         waitFor("ล็อกแอปด้วย PIN ไหม?")
         rule.onNodeWithText("ตั้ง PIN").performClick()
         waitFor("ตั้ง PIN สำหรับเปิดแอป")

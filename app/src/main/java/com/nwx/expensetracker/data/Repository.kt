@@ -89,9 +89,9 @@ class Repository internal constructor(context: Context, private val helper: Expe
 
     // ---------- expenses ----------
 
-    private fun readExpenses(where: String, args: Array<String>?): List<Expense> =
+    private fun readExpenses(where: String, args: Array<String>?, order: String = "time DESC, id DESC"): List<Expense> =
         helper.readableDatabase.rawQuery(
-            "SELECT id, amount, category_id, note, time, bill_id, excluded FROM expenses $where ORDER BY time DESC, id DESC", args
+            "SELECT id, amount, category_id, note, time, bill_id, excluded FROM expenses $where ORDER BY $order", args
         ).use { c ->
             buildList {
                 while (c.moveToNext()) {
@@ -115,6 +115,12 @@ class Repository internal constructor(context: Context, private val helper: Expe
         readExpenses("WHERE time >= ? AND time < ?", arrayOf(startMs.toString(), endMs.toString()))
 
     fun allExpenses(): List<Expense> = readExpenses("", null)
+
+    /** The [count] expenses recorded last, whichever day they are for: what was just saved comes first. */
+    fun latestExpenses(count: Int): List<Expense> = readExpenses("", null, order = "id DESC LIMIT $count")
+
+    fun expenseCount(): Int =
+        helper.readableDatabase.rawQuery("SELECT COUNT(*) FROM expenses", null).use { if (it.moveToFirst()) it.getInt(0) else 0 }
 
     fun expense(id: Long): Expense? = readExpenses("WHERE id = ?", arrayOf(id.toString())).firstOrNull()
 
@@ -155,9 +161,16 @@ class Repository internal constructor(context: Context, private val helper: Expe
         return id
     }
 
-    /** Re-inserts a deleted expense with its original id (used by "undo"). */
-    fun restoreExpense(e: Expense) {
-        helper.writableDatabase.insert("expenses", e.toValues().apply { put("id", e.id) })
+    /** Puts deleted expenses back with their original ids (used by "undo"): all of them or, if that fails, none. */
+    fun restoreExpenses(deleted: List<Expense>) {
+        val db = helper.writableDatabase
+        db.beginTransaction()
+        try {
+            for (e in deleted) db.insert("expenses", e.toValues().apply { put("id", e.id) })
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
         changed()
     }
 
@@ -229,16 +242,16 @@ class Repository internal constructor(context: Context, private val helper: Expe
 
     // ---------- dashboard ----------
 
-    fun dashboard(period: Period): DashboardData {
+    fun dashboard(period: Period, today: LocalDate = LocalDate.now()): DashboardData {
         val cats = categories().associateBy { it.id }
         val list = expenses(period.startMillis(), period.endMillisExclusive())
-        val prev = period.shift(-1)
         return buildDashboard(
             period = period,
             expenses = list,
-            prevTotal = total(prev.startMillis(), prev.endMillisExclusive()),
+            prevTotal = period.toCompare(today)?.let { total(it.startMillis(), it.endMillisExclusive()) } ?: 0L,
             categories = cats,
             monthlyBudget = monthlyBudget,
+            today = today,
         )
     }
 

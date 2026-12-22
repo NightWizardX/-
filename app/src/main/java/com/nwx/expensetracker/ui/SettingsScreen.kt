@@ -169,11 +169,11 @@ fun SettingsScreen(
             RowGroup("วางแผนการใช้เงิน") {
                 action("แผนเก็บเงินรายวัน", "ใส่เงินที่มี บิล และเป้าเก็บเงิน แล้วแอปจะบอกทุกวันว่าใช้ได้อีกเท่าไร", "🎯", onClick = onPlan)
                 action(
-                    title = "งบประมาณต่อเดือน",
+                    title = "งบต่อเดือน",
                     summary = when (val budget = savedBudget) {
                         null -> "" // still being read
                         0L -> "ยังไม่ได้ตั้ง"
-                        else -> "${Money.format(budget)} ต่อเดือน"
+                        else -> "${Money.format(budget)} ต่อเดือน · แสดงเมื่อไม่มีแผนเก็บเงิน"
                     },
                     emoji = "💰",
                 ) {
@@ -369,7 +369,7 @@ fun SettingsScreen(
                     val message = when {
                         !saved -> SAVE_FAILED
                         budget > 0 -> "ตั้งงบ ${Money.format(budget)}/เดือน แล้ว"
-                        else -> "ปิดการใช้งบประมาณแล้ว"
+                        else -> "ปิดงบต่อเดือนแล้ว"
                     }
                     Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
                 }
@@ -417,10 +417,10 @@ private fun BudgetDialog(field: TextFieldState, onSave: (Long) -> Unit, onDismis
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("งบประมาณต่อเดือน") },
+        title = { Text("งบต่อเดือน") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text("แสดงแถบงบในหน้าสรุปรายเดือน และรายปี (งบ × 12) แยกจากแผนเก็บเงิน เว้นว่าง = ไม่ใช้งบ")
+                Text("แสดงในสรุปรายเดือนและรายปี (งบ × 12) ตอนที่ไม่มีแผนเก็บเงิน เพราะแผนมีงบของแต่ละวันอยู่แล้ว เว้นว่าง = ไม่ใช้งบ")
                 OutlinedTextField(
                     state = field,
                     inputTransformation = MoneyInput,

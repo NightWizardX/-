@@ -11,7 +11,9 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import java.io.ByteArrayOutputStream
 import java.io.InputStream
+import java.time.LocalDate
 
 @RunWith(RobolectricTestRunner::class)
 class RepositoryTest {
@@ -59,6 +61,63 @@ class RepositoryTest {
             override fun read(b: ByteArray, off: Int, len: Int) = len.also { b.fill('x'.code.toByte(), off, off + len) }
         }
         assertThrows(TooLargeException::class.java) { repo.importCsv(endless) }
+    }
+
+    private fun spend(baht: Long, day: LocalDate, hour: Int = 12) =
+        repo.saveExpense(Expense(amount = baht * 100, categoryId = 1, note = "", time = day.atTime(hour, 0).toMillis()))
+
+    @Test
+    fun theDashboardComparesTheSameDays() {
+        val today = LocalDate.of(2026, 12, 22)
+        spend(500, LocalDate.of(2026, 12, 22), hour = 20)
+        spend(300, LocalDate.of(2026, 11, 22), hour = 23)
+        spend(9_000, LocalDate.of(2026, 11, 23)) // the rent, on a day that December hasn't reached yet
+        val december = Period.of(PeriodType.MONTH, today)
+        assertEquals(30_000L, repo.dashboard(december, today).prevTotal)
+        assertEquals(930_000L, repo.dashboard(december, LocalDate.of(2027, 1, 1)).prevTotal)
+        // Next month hasn't begun, so there is nothing to compare: not "less than last month".
+        assertEquals(0L, repo.dashboard(december.shift(1), today).prevTotal)
+    }
+
+    /** What was just saved shows at the top of the dashboard, also when it is for another day. */
+    @Test
+    fun theLatestExpensesAreTheOnesRecordedLast() {
+        val today = LocalDate.of(2026, 12, 22)
+        val first = spend(1, today)
+        val second = spend(2, today.plusDays(6))
+        val third = spend(3, today.minusDays(40))
+        assertEquals(listOf(third, second), repo.latestExpenses(2).map { it.id })
+        assertEquals(3, repo.expenseCount())
+
+        // Deleted and brought back, it is where it was.
+        val deleted = listOf(third, second).map { repo.expense(it)!! }
+        deleted.forEach { repo.deleteExpense(it.id) }
+        assertEquals(listOf(first), repo.latestExpenses(5).map { it.id })
+        repo.restoreExpenses(deleted)
+        assertEquals(listOf(third, second, first), repo.latestExpenses(5).map { it.id })
+    }
+
+    @Test
+    fun movedToAnotherPhoneInACsvFileTheNewestIsStillTheLatest() {
+        val today = LocalDate.of(2026, 12, 22)
+        for ((baht, daysAgo) in listOf(1L to 2L, 2L to 1L, 3L to 0L)) spend(baht, today.minusDays(daysAgo))
+        val file = ByteArrayOutputStream().also(repo::exportCsv)
+        val other = testRepository(context)
+        other.importCsv(file.toByteArray().inputStream())
+        assertEquals(listOf(300L, 200L), other.latestExpenses(2).map { it.amount })
+    }
+
+    @Test
+    fun undoBringsBackAllOrNothing() {
+        val today = LocalDate.of(2026, 12, 22)
+        val kept = repo.expense(spend(1, today))!!
+        val deleted = repo.expense(spend(2, today))!!
+        repo.deleteExpense(deleted.id)
+        // One of the two is still there, so it can't be put back.
+        assertThrows(Exception::class.java) { repo.restoreExpenses(listOf(deleted, kept)) }
+        assertEquals(listOf(kept), repo.allExpenses())
+        repo.restoreExpenses(listOf(deleted))
+        assertEquals(setOf(kept, deleted), repo.allExpenses().toSet())
     }
 
     @Test

@@ -15,6 +15,7 @@ import java.time.format.DateTimeFormatter
 import java.time.temporal.ChronoUnit
 import java.time.temporal.TemporalAdjusters
 import java.util.Locale
+import kotlin.math.abs
 
 /** [label] is kept short: five of them share one row on a small phone. */
 enum class PeriodType(val label: String) {
@@ -22,7 +23,7 @@ enum class PeriodType(val label: String) {
     WEEK("สัปดาห์"),
     MONTH("เดือน"),
     YEAR("ปี"),
-    RANGE("ช่วง"),
+    RANGE("เลือกเอง"),
 }
 
 /** What one bar of a chart stands for. */
@@ -50,6 +51,19 @@ data class Period(val type: PeriodType, val start: LocalDate, val end: LocalDate
             val len = days.toLong() * n
             Period(type, start.plusDays(len), end.plusDays(len))
         }
+    }
+
+    /**
+     * What spending in this period is compared with: the period before it. While this one is still going
+     * on, only as much of that one as has gone by of this one, so 1–22 December with 1–22 November: a few
+     * days would always look good beside a whole month. Null when this period hasn't begun.
+     */
+    fun toCompare(today: LocalDate): Period? {
+        if (today < start) return null
+        val before = shift(-1)
+        if (today > end) return before
+        val until = if (type == PeriodType.YEAR) today.minusYears(1) else before.start.plusDays(ChronoUnit.DAYS.between(start, today))
+        return before.copy(end = minOf(until, before.end))
     }
 
     fun label(): String = when (type) {
@@ -96,9 +110,10 @@ val TIME_FORMAT: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm")
 
 object Money {
     // DecimalFormat is costly to build and not thread-safe; format() runs every frame of a count-up.
-    // Fixed symbols: "1,234.5" everywhere, matching what parse() accepts.
+    // Fixed symbols: "1,234.50" everywhere, matching what parse() accepts.
     private val SYMBOLS = DecimalFormatSymbols(Locale.US)
-    private val FULL = ThreadLocal.withInitial { DecimalFormat("#,##0.##", SYMBOLS) }
+    private val BAHT = ThreadLocal.withInitial { DecimalFormat("#,##0", SYMBOLS).apply { roundingMode = RoundingMode.DOWN } }
+    private val BAHT_AND_SATANG = ThreadLocal.withInitial { DecimalFormat("#,##0.00", SYMBOLS) }
     private val SHORT = ThreadLocal.withInitial { DecimalFormat("#.#", SYMBOLS) }
 
     /** Up to 12 digits of baht and 2 of satang, e.g. "1234", "12.5", ".75". No signs or exponents. */
@@ -109,21 +124,25 @@ object Money {
         for (c in text) append(if (c.isDigit()) '0' + Character.digit(c, 10) else c)
     }
 
-    fun format(satang: Long): String =
-        "฿" + FULL.get()!!.format(BigDecimal.valueOf(satang, 2))
+    /** "฿1,234", "฿4,790.50", "−฿52": with satang always as two digits, or without them when there are none. */
+    fun format(satang: Long, showSatang: Boolean = satang % 100 != 0L): String {
+        val number = (if (showSatang) BAHT_AND_SATANG else BAHT).get()!!.format(BigDecimal.valueOf(abs(satang), 2))
+        return if (satang < 0) "−฿$number" else "฿$number"
+    }
 
     /** Compact form for tight spaces, e.g. ฿1.2k */
-    fun compact(satang: Long): String {
+    fun compact(satang: Long, showSatang: Boolean = satang % 100 != 0L): String {
         val baht = satang / 100.0
         return when {
             baht >= 1_000_000 -> "฿" + SHORT.get()!!.format(baht / 1_000_000) + "M"
             baht >= 10_000 -> "฿" + SHORT.get()!!.format(baht / 1_000) + "k"
-            else -> format(satang)
+            else -> format(satang, showSatang)
         }
     }
 
-    /** For pre-filling an input field: 12.5, 100 */
-    fun input(satang: Long): String = BigDecimal.valueOf(satang, 2).stripTrailingZeros().toPlainString()
+    /** For pre-filling an input field: 12.50, 100 */
+    fun input(satang: Long): String =
+        if (satang % 100 == 0L) (satang / 100).toString() else BigDecimal.valueOf(satang, 2).toPlainString()
 
     /**
      * Parses "1,234.50" into satang. Returns null if invalid or not positive.
@@ -166,8 +185,16 @@ object ThaiDate {
         "${(if (start.year == end.year) dayMonth(start) else short(start)).replace(' ', '\u00A0')} – ${short(end).replace(' ', '\u00A0')}"
     fun dowShort(d: LocalDate) = DOW_SHORT[d.dayOfWeek.value - 1]
 
+    /** The day in as few words as say it: "วันนี้", "เมื่อวาน", "1 ธ.ค.", and in another year "1 ธ.ค. 68". */
+    fun brief(d: LocalDate, today: LocalDate): String = when {
+        d == today -> "วันนี้"
+        d == today.minusDays(1) -> "เมื่อวาน"
+        d.year == today.year -> dayMonth(d)
+        else -> short(d)
+    }
+
     /** Header for a day in the transaction list. */
-    fun relative(d: LocalDate, today: LocalDate = LocalDate.now()): String = when (d) {
+    fun relative(d: LocalDate, today: LocalDate): String = when (d) {
         today -> "วันนี้ · ${dayMonth(d)}"
         today.minusDays(1) -> "เมื่อวาน · ${dayMonth(d)}"
         else -> long(d)
@@ -189,8 +216,12 @@ data class Bar(val label: String, val value: Long, val detail: String, val showL
 data class CategoryTotal(val category: Category, val total: Long, val count: Int)
 
 data class DashboardData(
+    val period: Period,
     val expenses: List<Expense>,
     val total: Long,
+    /** Spent up to today, which is what [prevTotal] compares with. More is recorded for days to come if it isn't [total]. */
+    val totalSoFar: Long,
+    /** Spent in the period this one is compared with: see [Period.toCompare]. */
     val prevTotal: Long,
     val avgPerDay: Long,
     val avgPerMonth: Long,
@@ -218,6 +249,7 @@ fun buildDashboard(
     today: LocalDate = LocalDate.now(),
 ): DashboardData {
     val total = expenses.sumOf { it.amount }
+    val tomorrow = today.plusDays(1).startMillis()
     // For a period still in progress, average over the days elapsed so far.
     val elapsedDays = when {
         today in period -> ChronoUnit.DAYS.between(period.start, today).toInt() + 1
@@ -234,8 +266,10 @@ fun buildDashboard(
     val avgPerDay = total / elapsedDays.coerceAtLeast(1)
     val avgPerMonth = total / elapsedMonths.coerceAtLeast(1)
     return DashboardData(
+        period = period,
         expenses = expenses,
         total = total,
+        totalSoFar = if (today in period) expenses.filter { it.time < tomorrow }.sumOf { it.amount } else total,
         prevTotal = prevTotal,
         avgPerDay = avgPerDay,
         avgPerMonth = avgPerMonth,
