@@ -10,11 +10,14 @@ phones, and all its parts together:
 - A slip that another app shares is read.
 - Once a PIN is set the app opens locked, shows nothing, and takes no other PIN.
 - Neither what was typed nor the PIN can be read in the app's files or its log.
+- After an update from a version that didn't encrypt its data, what was recorded there is still there,
+  and no file is left that it can be read in.
 
-Usage: scripts/smoke-test.py app.apk
+Usage: scripts/smoke-test.py app.apk [old.apk]
+Without old.apk, the update is left out. It needs a lower version number, and the same signature.
 Needs one running emulator that can run ARM apps (the "google_apis" images of Android 12 and later
-can) and adb, from $ANDROID_HOME/platform-tools or the PATH. Real phones are refused: the app is
-removed first, and its data with it.
+can, except that of 13) and adb, from $ANDROID_HOME/platform-tools or the PATH. Real phones are
+refused: the app is removed first, and its data with it.
 """
 import os
 import re
@@ -25,6 +28,7 @@ import xml.etree.ElementTree as ElementTree
 from collections import namedtuple
 
 PACKAGE = "com.nwx.expensetracker"
+HOME = f"/data/data/{PACKAGE}"
 ACTIVITY = f"{PACKAGE}/.MainActivity"
 ICON = "-a android.intent.action.MAIN -c android.intent.category.LAUNCHER"
 FROM_ICON = f"{ICON} -f 0x10200000"  # new task, reset task if needed: as launchers do it
@@ -160,6 +164,15 @@ def enter_pin(pin):
     shell("; ".join(f"input tap {keys[digit].x} {keys[digit].y}" for digit in pin))
 
 
+def record(amount):
+    """Records an expense, from the first screen and back to it."""
+    tap("บันทึกรายจ่าย")
+    fill_in("จำนวนเงิน (บาท)", amount)
+    fill_in("บันทึกช่วยจำ (ไม่บังคับ)", NOTE)
+    tap("บันทึก")
+    wait_for(f"฿{amount}")
+
+
 def start(intent):
     output = shell(f"am start -W {intent} -n {ACTIVITY}", timeout=120)
     if "Error" in output:
@@ -228,22 +241,57 @@ def check_log():
         raise Failure(f"the app writes what was typed into the log: {found[0]}")
 
 
-def check_files():
-    """Reads the app's files as root, which emulators allow: whoever gets hold of them must learn nothing."""
+def become_root():
+    """Emulators allow it. Not before the slip is shared: root can't let another app read a picture."""
     adb("root")
     retry("adb doesn't come back as root", lambda: shell("id -u").strip() == "0")
-    home = f"/data/data/{PACKAGE}"
-    head = shell(f"head -c 16 {home}/databases/expenses.db | xxd -p").strip()
+
+
+def database_is_encrypted():
+    head = shell(f"head -c 16 {HOME}/databases/expenses.db | xxd -p").strip()
     if len(head) != 32:
         raise Failure(f"the database can't be read: {head}")
-    if bytes.fromhex(head).startswith(b"SQLite format 3"):
+    return not bytes.fromhex(head).startswith(b"SQLite format 3")
+
+
+def files_that_tell():
+    """The files of the app that what was typed can be read in."""
+    return shell(f"grep -rlF -e {NOTE} -e {PIN} {HOME} /data/user_de/0/{PACKAGE} 2>/dev/null", must_work=False).split()
+
+
+def check_files():
+    """Whoever gets hold of the app's files must learn nothing."""
+    if not database_is_encrypted():
         raise Failure("the database is not encrypted")
-    found = shell(f"grep -rlF -e {NOTE} -e {PIN} {home} /data/user_de/0/{PACKAGE} 2>/dev/null", must_work=False).split()
+    found = files_that_tell()
     if found:
         raise Failure(f"what was typed can be read in {', '.join(found)}")
 
 
-def use(apk):
+def update(old_apk, apk):
+    """From an old version, which is still open with a half-typed expense: as people find an update."""
+    adb("uninstall", PACKAGE)
+    adb("install", old_apk, timeout=300)
+    start(FROM_ICON)
+    record("20")
+    if database_is_encrypted() or not files_that_tell():
+        raise Failure("the old version encrypts its data too, so this update shows nothing")
+    tap("บันทึกรายจ่าย")
+    fill_in("จำนวนเงิน (บาท)", "45")
+    shell("input keyevent KEYCODE_HOME")
+    adb("logcat", "-b", "all", "-c", must_work=False)
+    adb("install", "-r", apk, timeout=300)
+    start(FROM_ICON)
+    tap("ไว้ทีหลัง", timeout=120)
+    wait_for("฿20")
+    check_log()
+    check_files()
+    close()
+    start(FROM_ICON)
+    wait_for("฿20")
+
+
+def use(apk, old_apk=None):
     began = time.monotonic()
 
     def step(title):
@@ -257,11 +305,7 @@ def use(apk):
     tap("ไว้ทีหลัง", timeout=120)
 
     step("Recording an expense")
-    tap("บันทึกรายจ่าย")
-    fill_in("จำนวนเงิน (บาท)", "90")
-    fill_in("บันทึกช่วยจำ (ไม่บังคับ)", NOTE)
-    tap("บันทึก")
-    wait_for("฿90")
+    record("90")
 
     step("Closing and opening the app: the expense is still there")
     close()
@@ -317,7 +361,12 @@ def use(apk):
 
     step("Looking into the app's log and files")
     check_log()
+    become_root()
     check_files()
+
+    if old_apk:
+        step("Updating from an old version")
+        update(old_apk, apk)
 
     if crashes():
         raise Failure("the app crashed")
@@ -344,10 +393,10 @@ def report(problem):
 
 
 def main():
-    if len(sys.argv) != 2:
+    if len(sys.argv) not in (2, 3):
         sys.exit(__doc__)
     try:
-        use(sys.argv[1])
+        use(*sys.argv[1:])
     except Failure as e:
         report(e)
         sys.exit(1)

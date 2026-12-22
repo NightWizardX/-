@@ -168,9 +168,10 @@ apksigner verify --print-certs expense-tracker.apk  # "certificate SHA-256 diges
   และแอปอื่นเรียกได้เฉพาะหน้าหลัก (เปิดแอปและแชร์สลิปเข้ามา)
 - CI รัน test บน emulator Android 8.1, 14 และ 17 ทุกครั้งที่ push (SQLCipher, Keystore, การย้ายฐานข้อมูลเดิม
   ไฟล์สำรอง การอ่านสลิป) พร้อมตรวจโค้ดด้วย Android Lint
-- จากนั้น CI ติดตั้ง **APK ตัวที่จะปล่อย** บน Android 12, 13 และ 17 แล้วใช้งานเหมือนคนใช้ (`scripts/smoke-test.py`): บันทึกรายจ่าย
-  ปิดแล้วเปิดใหม่ข้อมูลยังอยู่ อ่านสลิปที่แชร์มา ตั้ง PIN แล้วเปิดด้วย PIN อื่นไม่ได้ และค้นไฟล์ของแอปในเครื่องว่าไม่มี PIN
-  หรือข้อความที่พิมพ์ในรูปที่อ่านได้ ถ้าขั้นใดไม่ผ่านจะไม่ปล่อยเวอร์ชัน
+- จากนั้น CI ติดตั้ง **APK ตัวที่จะปล่อย** บน Android 12, 15 และ 17 แล้วใช้งานเหมือนคนใช้ (`scripts/smoke-test.py`): บันทึกรายจ่าย
+  ปิดแล้วเปิดใหม่ข้อมูลยังอยู่ อ่านสลิปที่แชร์มา ตั้ง PIN แล้วเปิดด้วย PIN อื่นไม่ได้ อัปเดตจากเวอร์ชัน 1.0.16 แล้วข้อมูลเดิมอยู่ครบ
+  และค้นไฟล์ของแอปในเครื่องว่าไม่มี PIN หรือข้อความที่พิมพ์ในรูปที่อ่านได้ ถ้าขั้นใดไม่ผ่านจะไม่ปล่อยเวอร์ชัน
+  (อย่าลบ release v1.0.16 เพราะ CI ใช้ไฟล์นั้นทดสอบการอัปเดต)
 - GitHub Actions ปักด้วย commit SHA และ Dependabot เสนออัปเดตเดือนละครั้ง เฉพาะเวอร์ชันที่ออกมาแล้วอย่างน้อย 7 วัน
 - ไฟล์ของไลบรารี OCR ที่มาจาก JitPack ถูกตรวจ checksum ทุกครั้งที่ build (`gradle/verification-metadata.xml`)
   และ Gradle ที่ Android Studio ดาวน์โหลดถูกตรวจด้วย `distributionSha256Sum`
@@ -234,7 +235,7 @@ apksigner verify --print-certs expense-tracker.apk  # "certificate SHA-256 diges
 - `app/src/main/assets/tessdata/` – ข้อมูลภาษาสำหรับ OCR (ไทย, อังกฤษ)
 - `app/src/test/` – unit test (JVM + Robolectric) · `app/src/androidTest/` – test บน Android (SQLCipher, Keystore)
 - `scripts/check-apk.py` – ตรวจสิทธิ์ debuggable และ component ที่เปิดให้แอปอื่นเรียก ใน APK
-- `scripts/smoke-test.py` – ใช้ APK ตัวจริงบน emulator ตั้งแต่ติดตั้งจนถึงตั้ง PIN (`smoke-test-slip.png` คือสลิปสมมติที่ใช้ทดสอบ)
+- `scripts/smoke-test.py` – ใช้ APK ตัวจริงบน emulator ตั้งแต่ติดตั้งจนถึงตั้ง PIN และอัปเดตจากเวอร์ชันเก่า (`smoke-test-slip.png` คือสลิปสมมติที่ใช้ทดสอบ)
 - `docs/daily-budget-plan.md` – แผนพัฒนา (งบรายวัน ความปลอดภัย) และสถานะ
 
 ## ซอฟต์แวร์โอเพนซอร์สที่ใช้
