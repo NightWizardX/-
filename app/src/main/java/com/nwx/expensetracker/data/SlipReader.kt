@@ -39,7 +39,10 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
-/** [badImage]: the file couldn't be opened as an image (as opposed to OCR failing). */
+/**
+ * [badImage]: the file couldn't be opened as an image (as opposed to OCR failing). The message ends up
+ * in the phone's log, so it says nothing about the picture.
+ */
 class SlipReadException(val badImage: Boolean, message: String) : Exception(message)
 
 /**
@@ -66,7 +69,8 @@ object SlipReader {
         if (uri.scheme != ContentResolver.SCHEME_CONTENT) throw SlipReadException(true, "unsupported uri")
         val resolver = context.contentResolver
         val (bitmap, fileTime) = withContext(Dispatchers.IO) {
-            val bmp = runCatching { decode(resolver, uri) }.getOrNull() ?: throw SlipReadException(true, "cannot decode")
+            val bmp = runCatching { decode(resolver, uri) }
+                .getOrElse { throw SlipReadException(true, "cannot decode: ${it.javaClass.simpleName}") }
             bmp to fileTime(resolver, uri)
         }
         val dataPath = modelPath(context)

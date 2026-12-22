@@ -1,6 +1,7 @@
 package com.nwx.expensetracker.ui
 
 import android.net.Uri
+import android.util.Log
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -253,6 +254,7 @@ fun EditExpenseScreen(
                 throw e
             } catch (e: Throwable) {
                 // Throwable: an unusual device could also fail to load the OCR library itself.
+                Log.w("EditExpenseScreen", "Couldn't read the slip: ${if (e is SlipReadException) e.message else e.javaClass.simpleName}")
                 val message = if (e is SlipReadException && e.badImage) "เปิดรูปนี้ไม่ได้ ลองเลือกรูปอีกครั้ง" else "อ่านสลิปไม่สำเร็จ"
                 Toast.makeText(context, message, Toast.LENGTH_LONG).show()
             } finally {

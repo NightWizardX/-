@@ -111,6 +111,12 @@ def app_log():
     return [line for line in log.splitlines() if uid and re.match(rf"\S+ \S+ +{uid[1]} ", line)]
 
 
+def warnings():
+    """What the rest of the phone has complained about that may be about the app."""
+    log = adb("logcat", "-d", "-v", "threadtime", "*:W", must_work=False)
+    return [line for line in log.splitlines() if PACKAGE in line or "MediaProvider" in line]
+
+
 def wait_for(wanted, timeout=60, kind=""):
     """The item that says [wanted], and is of this [kind], once it is on the screen."""
     end = time.monotonic() + timeout
@@ -189,7 +195,11 @@ def add_slip():
         return re.search(r"_id=(\d+)", shell(f"content query --uri {IMAGES} --projection _id --where \"_display_name='{name}'\""))
 
     uri = f"{IMAGES}/{retry('The picture of the slip cannot be added', added)[1]}"
-    shell(f"content write --uri {uri} < /data/local/tmp/slip.png")
+    # "content" says what goes wrong, but doesn't fail.
+    said = shell(f"content write --uri {uri} < /data/local/tmp/slip.png").strip()
+    size = shell(f"content read --uri {uri} | wc -c").strip()
+    if said or size != str(os.path.getsize(SLIP)):
+        raise Failure(f"the picture of the slip has {size} bytes on the phone: {said}")
     return uri
 
 
@@ -322,6 +332,7 @@ def report(problem):
     for item in screen():
         print(f"  {item.kind.rsplit('.', 1)[-1]} at {item.x},{item.y}: {' | '.join(item.texts)}")
     print("Crashes:", crashes() or "none", sep="\n")
+    print("The last warnings about the app:", *(line[:400] for line in warnings()[-60:]), sep="\n  ")
     try:
         print("The end of the app's log:", *app_log()[-150:], sep="\n  ")
     except Failure as e:
