@@ -21,6 +21,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -32,13 +36,14 @@ import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExposedDropdownMenu
+import androidx.compose.material3.ExposedDropdownMenuAnchorType
 import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
@@ -85,7 +90,6 @@ import com.nwx.expensetracker.data.PlanMath
 import com.nwx.expensetracker.data.PlanStatus
 import com.nwx.expensetracker.data.Repository
 import com.nwx.expensetracker.data.ThaiDate
-import com.nwx.expensetracker.data.safeTake
 import com.nwx.expensetracker.data.startMillis
 import com.nwx.expensetracker.data.toLocalDateTime
 import com.nwx.expensetracker.data.toUtcMillis
@@ -97,7 +101,11 @@ import java.time.LocalDate
 import java.time.temporal.ChronoUnit
 
 /** One bill in the form. [key] tells rows apart (new rows have no [id] yet); amounts stay as typed. */
-private data class BillRow(val key: Long, val id: Long, val name: String, val amount: String) {
+private class BillRow(val key: Long, val id: Long, name: String, amount: String) {
+    val nameField = TextFieldState(name)
+    val amountField = TextFieldState(amount)
+    val name: String get() = nameField.text.toString()
+    val amount: String get() = amountField.text.toString()
     val isBlank: Boolean get() = name.isBlank() && amount.isBlank()
 }
 
@@ -160,9 +168,9 @@ fun PlanEditScreen(repo: Repository, planId: Long?, today: LocalDate, onDone: ()
     var weekDay by rememberSaveable { mutableIntStateOf(DayOfWeek.MONDAY.value) }
     /** yyyy-MM-dd chosen by the user; empty = the day before the next payday. */
     var customEnd by rememberSaveable { mutableStateOf("") }
-    var moneyText by rememberSaveable { mutableStateOf("") }
-    var targetText by rememberSaveable { mutableStateOf("") }
-    var reserveText by rememberSaveable { mutableStateOf("") }
+    val moneyField = rememberTextFieldState()
+    val targetField = rememberTextFieldState()
+    val reserveField = rememberTextFieldState()
     var mode by rememberSaveable { mutableStateOf(LeftoverMode.ROLLOVER) }
     var bills by rememberSaveable(stateSaver = BillRowsSaver) { mutableStateOf(emptyList<BillRow>()) }
     var nextKey by rememberSaveable { mutableLongStateOf(-1L) }
@@ -206,7 +214,7 @@ fun PlanEditScreen(repo: Repository, planId: Long?, today: LocalDate, onDone: ()
             }
             base = p
             initialBills = readData { repo.plans.planBills(p.id) }
-            moneyText = Money.input(p.startingMoney)
+            moneyField.setTextAndPlaceCursorAtEnd(Money.input(p.startingMoney))
             if (p.end != p.cycle.periodEnd(p.start)) customEnd = p.end.toString()
         } else {
             base = readData { repo.plans.latest() }
@@ -224,8 +232,8 @@ fun PlanEditScreen(repo: Repository, planId: Long?, today: LocalDate, onDone: ()
                 }
                 Cycle.GovernmentSalary -> payKind = PayKind.GOVERNMENT
             }
-            targetText = if (base.target > 0) Money.input(base.target) else ""
-            reserveText = if (base.reserve > 0) Money.input(base.reserve) else ""
+            targetField.setTextAndPlaceCursorAtEnd(if (base.target > 0) Money.input(base.target) else "")
+            reserveField.setTextAndPlaceCursorAtEnd(if (base.reserve > 0) Money.input(base.reserve) else "")
             mode = base.mode
         }
         bills = initialBills.map { (b, planned) -> BillRow(b.id, b.id, b.name, Money.input(planned)) }
@@ -250,9 +258,9 @@ fun PlanEditScreen(repo: Repository, planId: Long?, today: LocalDate, onDone: ()
     val end = (customEnd.takeIf { it.isNotEmpty() }?.let { runCatching { LocalDate.parse(it) }.getOrNull() } ?: cycle.periodEnd(start))
         .coerceIn(earliestEnd, latestEnd)
 
-    val money = Money.parse(moneyText)
-    val target = if (targetText.isBlank()) 0L else Money.parse(targetText)
-    val reserve = if (reserveText.isBlank()) 0L else Money.parse(reserveText)
+    val money = Money.parse(moneyField.text.toString())
+    val target = moneyOrNothing(targetField)
+    val reserve = moneyOrNothing(reserveField)
     val filledBills = bills.filterNot { it.isBlank }
     val billProblems: Map<Long, BillProblem> = buildMap {
         val names = HashSet<String>()
@@ -324,7 +332,7 @@ fun PlanEditScreen(repo: Repository, planId: Long?, today: LocalDate, onDone: ()
                         status = status,
                         usual = c?.usual,
                         billsTotal = billsTotal,
-                        onTarget = { targetText = if (it > 0) Money.input(it) else "" },
+                        onTarget = { targetField.setTextAndPlaceCursorAtEnd(if (it > 0) Money.input(it) else "") },
                     )
                     Spacer(Modifier.height(10.dp))
                     Button(
@@ -386,7 +394,7 @@ fun PlanEditScreen(repo: Repository, planId: Long?, today: LocalDate, onDone: ()
                             label = { Text("เงินเดือนเข้า") },
                             trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = dayMenu) },
                             modifier = Modifier
-                                .menuAnchor(MenuAnchorType.PrimaryNotEditable)
+                                .menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable)
                                 .fillMaxWidth(),
                         )
                         ExposedDropdownMenu(expanded = dayMenu, onDismissRequest = { dayMenu = false }) {
@@ -455,8 +463,7 @@ fun PlanEditScreen(repo: Repository, planId: Long?, today: LocalDate, onDone: ()
             FormSection(if (isNew) "ตอนนี้มีเงินใช้ได้เท่าไร" else "เงินตั้งต้นของรอบ") {
                 val spentToday = c?.spentToday ?: 0L
                 MoneyField(
-                    value = moneyText,
-                    onValueChange = { moneyText = it },
+                    state = moneyField,
                     label = "เงินที่มี (ไม่รวมเงินเก็บ)",
                     isError = showErrors && money == null,
                     supporting = when {
@@ -474,7 +481,6 @@ fun PlanEditScreen(repo: Repository, planId: Long?, today: LocalDate, onDone: ()
                         BillEditor(
                             row = row,
                             problem = if (showErrors) billProblems[row.key] else null,
-                            onChange = { updated -> bills = bills.map { if (it.key == row.key) updated else it } },
                             onRemove = { bills = bills.filter { it.key != row.key } },
                         )
                     }
@@ -506,16 +512,14 @@ fun PlanEditScreen(repo: Repository, planId: Long?, today: LocalDate, onDone: ()
 
             FormSection("อยากเก็บรอบนี้เท่าไร") {
                 MoneyField(
-                    value = targetText,
-                    onValueChange = { targetText = it },
+                    state = targetField,
                     label = "เป้าเก็บเงินรอบนี้",
                     isError = target == null,
                     supporting = if (target == null) "จำนวนเงินไม่ถูกต้อง" else "เว้นว่างได้ถ้ายังไม่ตั้งเป้า",
                 )
                 Spacer(Modifier.height(8.dp))
                 MoneyField(
-                    value = reserveText,
-                    onValueChange = { reserveText = it },
+                    state = reserveField,
                     label = "เงินสำรองฉุกเฉิน (ไม่บังคับ)",
                     isError = reserve == null,
                     supporting = if (reserve == null) "จำนวนเงินไม่ถูกต้อง" else "กันไว้ไม่แตะ และไม่นับเป็นเงินเก็บ",
@@ -633,6 +637,12 @@ private fun PlanPreview(
     }
 }
 
+/** The amount in a field that may stay empty (0). Null: what is there is no amount. */
+private fun moneyOrNothing(field: TextFieldState): Long? {
+    val text = field.text.toString()
+    return if (text.isBlank()) 0L else Money.parse(text)
+}
+
 /** A line of advice, with a button that lowers the target to [suggested] when there is one. */
 @Composable
 private fun HintWithAction(text: String, color: Color, suggested: Long?, onTarget: (Long) -> Unit) {
@@ -658,19 +668,18 @@ private fun FormSection(title: String, subtitle: String? = null, content: @Compo
 
 @Composable
 private fun MoneyField(
-    value: String,
-    onValueChange: (String) -> Unit,
+    state: TextFieldState,
     label: String,
     isError: Boolean,
     supporting: String?,
     modifier: Modifier = Modifier,
 ) {
     OutlinedTextField(
-        value = value,
-        onValueChange = { v -> moneyInput(v)?.let(onValueChange) },
+        state = state,
+        inputTransformation = MoneyInput,
+        lineLimits = TextFieldLineLimits.SingleLine,
         label = { Text(label) },
         prefix = { Text("฿ ") },
-        singleLine = true,
         isError = isError,
         supportingText = supporting?.let { { Text(it) } },
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
@@ -679,23 +688,23 @@ private fun MoneyField(
 }
 
 @Composable
-private fun BillEditor(row: BillRow, problem: BillProblem?, onChange: (BillRow) -> Unit, onRemove: () -> Unit) {
+private fun BillEditor(row: BillRow, problem: BillProblem?, onRemove: () -> Unit) {
     Column(Modifier.padding(bottom = 8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             OutlinedTextField(
-                value = row.name,
-                onValueChange = { onChange(row.copy(name = safeTake(it, Bill.MAX_NAME_LENGTH))) },
+                state = row.nameField,
+                inputTransformation = atMost(Bill.MAX_NAME_LENGTH),
+                lineLimits = TextFieldLineLimits.SingleLine,
                 label = { Text("ชื่อบิล") },
-                singleLine = true,
                 isError = problem == BillProblem.NAME || problem == BillProblem.DUPLICATE,
                 modifier = Modifier.weight(1.4f),
             )
             Spacer(Modifier.width(8.dp))
             OutlinedTextField(
-                value = row.amount,
-                onValueChange = { v -> moneyInput(v)?.let { onChange(row.copy(amount = it)) } },
+                state = row.amountField,
+                inputTransformation = MoneyInput,
+                lineLimits = TextFieldLineLimits.SingleLine,
                 label = { Text("บาท") },
-                singleLine = true,
                 isError = problem == BillProblem.AMOUNT,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                 modifier = Modifier.weight(1f),

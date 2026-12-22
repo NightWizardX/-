@@ -160,8 +160,8 @@ apksigner verify --print-certs expense-tracker.apk  # "certificate SHA-256 diges
 - CI ตรวจ APK ทุกครั้งด้วย `scripts/check-apk.py`: ไม่ขอสิทธิ์อินเทอร์เน็ตหรือสิทธิ์อื่นนอกรายการ
   (มีแค่สิทธิ์ลายนิ้วมือ ซึ่งระบบให้ตอนติดตั้งโดยไม่ต้องถาม) ไม่ debuggable
   และแอปอื่นเรียกได้เฉพาะหน้าหลัก (เปิดแอปและแชร์สลิปเข้ามา)
-- CI รัน test บน emulator Android 14 ทุกครั้งที่ push (SQLCipher, Keystore, การย้ายฐานข้อมูลเดิม ไฟล์สำรอง)
-  และจะไม่ปล่อยเวอร์ชันถ้า test ชุดนี้ไม่ผ่าน
+- CI รัน test บน emulator Android 8.1, 14 และ 17 ทุกครั้งที่ push (SQLCipher, Keystore, การย้ายฐานข้อมูลเดิม
+  ไฟล์สำรอง การอ่านสลิป) พร้อมตรวจโค้ดด้วย Android Lint และจะไม่ปล่อยเวอร์ชันถ้าขั้นใดไม่ผ่าน
 - GitHub Actions ปักด้วย commit SHA และ Dependabot เสนออัปเดตเดือนละครั้ง เฉพาะเวอร์ชันที่ออกมาแล้วอย่างน้อย 7 วัน
 - ไฟล์ของไลบรารี OCR ที่มาจาก JitPack ถูกตรวจ checksum ทุกครั้งที่ build (`gradle/verification-metadata.xml`)
   และ Gradle ที่ Android Studio ดาวน์โหลดถูกตรวจด้วย `distributionSha256Sum`
@@ -172,19 +172,19 @@ apksigner verify --print-certs expense-tracker.apk  # "certificate SHA-256 diges
   และปัก checksum ไว้ใน `gradle/verification-metadata.xml` (JitPack build ไลบรารีจาก source ตอนมีคนขอ
   ต่างจาก Google Maven และ Maven Central ที่แก้ไฟล์ของเวอร์ชันที่ปล่อยแล้วไม่ได้) ถ้าเปลี่ยนเวอร์ชันไลบรารีนี้ ให้รัน
   `gradle --write-verification-metadata sha256 assembleRelease` แล้วดูว่าไฟล์นั้นเปลี่ยนเฉพาะส่วนของ `tesseract4android`
-- **Command line:** ติดตั้ง Gradle 8.11+ และ Android SDK แล้วรัน
+- **Command line:** ติดตั้ง JDK 21, Gradle (เวอร์ชันตาม `gradle/wrapper/gradle-wrapper.properties`) และ Android SDK แล้วรัน
   ```bash
   gradle assembleRelease      # ได้ไฟล์ app/build/outputs/apk/release/app-release.apk
   gradle assemblePreview      # แอปทดลอง ติดตั้งคู่กับแอปจริงได้ (ดู "ลองเวอร์ชันใหม่คู่กับแอปเดิม")
-  gradle testDebugUnitTest    # unit tests
+  gradle testDebugUnitTest lintDebug  # unit tests และ Android Lint
   python3 scripts/check-apk.py app/build/outputs/apk/release/app-release.apk  # ตรวจ APK แบบเดียวกับ CI
-  gradle api34DebugAndroidTest  # test บน emulator ที่ Gradle ดาวน์โหลดและเปิดให้ (ต้องเปิด virtualization ของเครื่อง)
+  gradle api34DebugAndroidTest  # test บน emulator ที่ Gradle ดาวน์โหลดและเปิดให้ (ต้องเปิด virtualization ของเครื่อง) มี api27 และ api37 ด้วย
   ```
   ถ้าต้องการ `./gradlew` ให้รัน `gradle wrapper` หนึ่งครั้ง
 - Debug build ติดตั้งเป็น `com.nwx.expensetracker.debug` แยกจากแอปจริง เพราะ test บนเครื่องลบข้อมูลทิ้งทุกครั้ง
-- เวอร์ชันที่ปักไว้: SQLCipher 4.17.0 เพราะตั้งแต่ 4.18.0 ต้องใช้ Kotlin 2.2 (โปรเจกต์ใช้ 2.0.21) ช่องโหว่ที่แก้ใน 4.19.0
-  ไม่กระทบแอปนี้ (ชื่อ schema ที่ส่งให้ `sqlcipher_export` เป็นค่าคงที่ และไม่ได้เปิดฐานข้อมูลผ่าน URI)
-  และ `androidx.biometric` 1.1.0 เพราะ 1.4.0 ต้องใช้ compileSdk 36 ให้อัปเดตทั้งสองตัวเมื่อขึ้น Kotlin 2.2 และ compileSdk 36
+- เวอร์ชันของเครื่องมือที่ผูกกัน: Compose ที่ใช้ต้องมี compileSdk 37.1 และ Android Gradle Plugin 9.1 ขึ้นไป
+  และ Android Gradle Plugin 9.5 ต้องใช้ Gradle 9.6 ขึ้นไป เลขเวอร์ชันของ Gradle อยู่ที่เดียวคือ
+  `gradle/wrapper/gradle-wrapper.properties` (CI อ่านจากไฟล์นี้) ส่วนเวอร์ชัน Kotlin อยู่ใน `build.gradle.kts`
 
 ## โครงสร้างโค้ด
 - `data/Models.kt` – โมเดลข้อมูล, ตัวอ่าน/เขียน CSV, การกันสูตรใน CSV

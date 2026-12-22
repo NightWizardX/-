@@ -1,8 +1,7 @@
-import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+import com.android.build.api.dsl.ManagedVirtualDevice
 
 plugins {
     id("com.android.application")
-    id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
@@ -15,12 +14,14 @@ val releaseKeystore: String? = System.getenv("SIGNING_KEYSTORE_FILE")?.takeIf { 
 
 android {
     namespace = "com.nwx.expensetracker"
-    compileSdk = 35
+    compileSdk {
+        version = release(37) { minorApiLevel = 1 }
+    }
 
     defaultConfig {
         applicationId = "com.nwx.expensetracker"
         minSdk = 26
-        targetSdk = 35
+        targetSdk = 37
         versionCode = buildNumber
         versionName = "1.0.$buildNumber"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
@@ -78,8 +79,16 @@ android {
         compose = true
     }
 
-    // The device tests (src/androidTest: SQLCipher, the Keystore, encrypting an old database) run
-    // on this emulator, which Gradle downloads and starts itself: gradle api34DebugAndroidTest
+    lint {
+        // Dependabot suggests new versions, and only once they have been out for a week.
+        disable += setOf("GradleDependency", "NewerVersionAvailable", "AndroidGradlePluginVersion")
+        // An app for phones, which are ARM: see abiFilters above.
+        disable += "ChromeOsAbiSupport"
+    }
+
+    // The device tests (src/androidTest: SQLCipher, the Keystore, encrypting an old database, OCR)
+    // run on these emulators, which Gradle downloads and starts itself: the oldest Android it can
+    // run, one most phones have, and the newest. For one of them: gradle api34DebugAndroidTest
     testOptions {
         unitTests {
             isIncludeAndroidResources = true
@@ -87,54 +96,60 @@ android {
         }
         managedDevices {
             localDevices {
+                create("api27") {
+                    device = "Pixel 2"
+                    apiLevel = 27
+                    systemImageSource = "aosp"
+                }
                 create("api34") {
                     device = "Pixel 6"
                     apiLevel = 34
                     systemImageSource = "aosp-atd"
+                }
+                create("api37") {
+                    device = "Pixel 6"
+                    apiLevel = 37
+                    systemImageSource = "aosp-atd"
+                    pageAlignment = ManagedVirtualDevice.PageAlignment.FORCE_4KB_PAGES // the only one there is
                 }
             }
         }
     }
 }
 
-kotlin {
-    compilerOptions {
-        jvmTarget.set(JvmTarget.JVM_17)
-    }
-}
-
 dependencies {
-    val composeBom = platform("androidx.compose:compose-bom:2024.12.01")
+    val composeBom = platform("androidx.compose:compose-bom:2026.12.00")
     implementation(composeBom)
-    implementation("androidx.core:core-ktx:1.15.0")
-    implementation("androidx.activity:activity-compose:1.9.3")
+    implementation("androidx.core:core-ktx:1.19.1")
+    implementation("androidx.activity:activity-compose:1.13.0")
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.foundation:foundation")
     implementation("androidx.compose.animation:animation")
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-core")
-    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
     // Reading bank slips on the device: OCR (Thai + English traineddata in assets/tessdata) and the slip QR.
     implementation("cz.adaptech.tesseract4android:tesseract4android:4.9.0")
-    implementation("com.google.zxing:core:3.5.3")
-    // The encrypted database. 4.17.0 is the newest release that doesn't need Kotlin 2.2 (see README).
-    implementation("net.zetetic:sqlcipher-android:4.17.0")
-    implementation("androidx.sqlite:sqlite:2.6.2")
+    implementation("com.google.zxing:core:3.5.4")
+    // Which way up a photo of a slip is, on Android 8 (later versions decode it the right way up).
+    implementation("androidx.exifinterface:exifinterface:1.4.2")
+    // The encrypted database.
+    implementation("net.zetetic:sqlcipher-android:4.21.0")
+    implementation("androidx.sqlite:sqlite:2.7.1")
     // App lock: fingerprint or face unlock.
-    implementation("androidx.biometric:biometric:1.1.0")
-    // BiometricPrompt needs a FragmentActivity; the fragment library biometric 1.1.0 brings is too
-    // old for the activity-result API that the file pickers use.
-    implementation("androidx.fragment:fragment:1.8.9")
+    implementation("androidx.biometric:biometric:1.4.0")
+    // BiometricPrompt needs a FragmentActivity.
+    implementation("androidx.fragment:fragment:1.9.1")
     // App lock: the "app went to the background" signal that starts the lock timeout.
-    implementation("androidx.lifecycle:lifecycle-process:2.8.3")
-    implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.3")
+    implementation("androidx.lifecycle:lifecycle-process:2.11.1")
+    implementation("androidx.lifecycle:lifecycle-runtime-compose:2.11.1")
 
     testImplementation("junit:junit:4.13.2")
     // Runs the database code (migrations, plans) on the JVM in CI, without an emulator.
     testImplementation("org.robolectric:robolectric:4.18.1")
     testImplementation("androidx.test:core:1.7.0")
     // The tests run the same database code on Android's own SQLite (SQLCipher only runs on a device).
-    testImplementation("androidx.sqlite:sqlite-framework:2.6.2")
+    testImplementation("androidx.sqlite:sqlite-framework:2.7.1")
     // Tests that tap through the real screens, on the JVM as well (Robolectric).
     testImplementation(composeBom)
     testImplementation("androidx.compose.ui:ui-test-junit4")
@@ -142,5 +157,5 @@ dependencies {
 
     androidTestImplementation("androidx.test:runner:1.7.0")
     androidTestImplementation("androidx.test.ext:junit:1.3.0")
-    androidTestImplementation("androidx.sqlite:sqlite-framework:2.6.2")
+    androidTestImplementation("androidx.sqlite:sqlite-framework:2.7.1")
 }

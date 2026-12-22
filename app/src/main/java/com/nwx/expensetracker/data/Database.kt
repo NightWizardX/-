@@ -4,6 +4,7 @@ import android.content.ContentValues
 import android.content.Context
 import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase.CONFLICT_NONE
+import androidx.core.content.edit
 import androidx.sqlite.db.SupportSQLiteDatabase
 import androidx.sqlite.db.SupportSQLiteOpenHelper
 
@@ -78,7 +79,7 @@ internal class ExpenseDb(context: Context, name: String?, factory: SupportSQLite
 
         override fun onOpen(db: SupportSQLiteDatabase) {
             // Runs after the upgrade transaction has committed, so the copy in the database is safe now.
-            if (prefs.contains(LEGACY_BUDGET_KEY)) prefs.edit().remove(LEGACY_BUDGET_KEY).apply()
+            if (prefs.contains(LEGACY_BUDGET_KEY)) prefs.edit { remove(LEGACY_BUDGET_KEY) }
         }
 
         override fun onCorruption(db: SupportSQLiteDatabase) {

@@ -113,16 +113,6 @@ private val BackOut = Easing { x ->
     1f + c3 * t * t * t + c1 * t * t
 }
 
-/**
- * What a money field keeps while typing: digits (Thai ones become 0-9) and one '.', at most 2
- * decimals and 12 characters. Null rejects the edit, so the field keeps its previous text.
- */
-internal fun moneyInput(input: String): String? {
-    val cleaned = Money.plainDigits(input).filter { it in '0'..'9' || it == '.' }
-    val parts = cleaned.split('.')
-    return if (parts.size <= 2 && (parts.getOrNull(1)?.length ?: 0) <= 2 && cleaned.length <= 12) cleaned else null
-}
-
 /** Colored circle with the category emoji. */
 @Composable
 fun CategoryBadge(category: Category, size: Dp = 40.dp) {

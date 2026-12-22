@@ -26,8 +26,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -56,6 +58,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -72,6 +75,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.core.net.toUri
 import com.nwx.expensetracker.data.Bank
 import com.nwx.expensetracker.data.Bill
 import com.nwx.expensetracker.data.BudgetImpact
@@ -148,9 +152,10 @@ fun EditExpenseScreen(
     // The form survives the app being killed in the background (rememberSaveable), so a
     // half-typed entry is still there when the user comes back.
     var loaded by rememberSaveable { mutableStateOf(isNew) }
-    var amountText by rememberSaveable { mutableStateOf("") }
-    var categoryId by rememberSaveable { mutableStateOf(0L) }
-    var note by rememberSaveable { mutableStateOf("") }
+    val amountField = rememberTextFieldState()
+    val amountText = amountField.text.toString()
+    var categoryId by rememberSaveable { mutableLongStateOf(0L) }
+    val noteField = rememberTextFieldState()
     var dateTime by rememberSaveable(stateSaver = LocalDateTimeSaver) {
         mutableStateOf(LocalDateTime.of(defaultDate, LocalTime.now().withSecond(0).withNano(0)))
     }
@@ -161,7 +166,9 @@ fun EditExpenseScreen(
     var showDate by remember { mutableStateOf(false) }
     var showTime by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
-    var amountError by remember { mutableStateOf(false) }
+    /** The amount that couldn't be saved: the field shows the error until something else is typed. */
+    var refusedAmount by remember { mutableStateOf<String?>(null) }
+    val amountError = refusedAmount == amountText
     // Guards against a double tap (or IME Done + button) inserting the same expense twice.
     var saving by remember { mutableStateOf(false) }
     // Slip reading: the last result, the note it filled in (replaced by the next slip unless the
@@ -193,9 +200,9 @@ fun EditExpenseScreen(
                 onDone()
                 return@LaunchedEffect
             }
-            amountText = Money.input(e.amount)
+            amountField.setTextAndPlaceCursorAtEnd(Money.input(e.amount))
             categoryId = e.categoryId
-            note = e.note
+            noteField.setTextAndPlaceCursorAtEnd(e.note)
             dateTime = e.time.toLocalDateTime()
             billId = e.billId
             excluded = e.excluded
@@ -215,17 +222,15 @@ fun EditExpenseScreen(
     }
 
     suspend fun applySlip(info: SlipInfo) {
-        info.amount?.let {
-            amountText = Money.input(it)
-            amountError = false
-        }
+        info.amount?.let { amountField.setTextAndPlaceCursorAtEnd(Money.input(it)) }
         val date = info.date
         when {
             date != null -> dateTime = LocalDateTime.of(date, info.time ?: dateTime.toLocalTime())
             info.time != null -> dateTime = LocalDateTime.of(dateTime.toLocalDate(), info.time)
         }
         val slipText = safeTake(info.note(), MAX_NOTE_LENGTH)
-        if (note.isBlank() || note == slipNote) note = slipText
+        val note = noteField.text.toString()
+        if (note.isBlank() || note == slipNote) noteField.setTextAndPlaceCursorAtEnd(slipText)
         slipNote = slipText
         // Same memo (or receiver) as an earlier expense? Use that expense's category again. Otherwise
         // a memo naming a category ("ค่าเดินทาง" → เดินทาง) picks it.
@@ -273,7 +278,7 @@ fun EditExpenseScreen(
     fun pickSlip() = slipPicker.launchPicker(context, PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
 
     LaunchedEffect(Unit) {
-        if (!slipUriRead && slipUri != null) readSlip(Uri.parse(slipUri))
+        if (!slipUriRead && slipUri != null) readSlip(slipUri.toUri())
     }
     // Warn when the slip seems to be recorded already (same amount within two minutes).
     LaunchedEffect(slip, amountText, dateTime) {
@@ -308,7 +313,7 @@ fun EditExpenseScreen(
         if (saving || !loaded || reading != null) return
         val amount = Money.parse(amountText)
         if (amount == null) {
-            amountError = true
+            refusedAmount = amountText
             return
         }
         if (categoryId == 0L) {
@@ -319,7 +324,7 @@ fun EditExpenseScreen(
             id = expenseId ?: 0L,
             amount = amount,
             categoryId = categoryId,
-            note = note.trim(),
+            note = noteField.text.trim().toString(),
             time = dateTime.toMillis(),
             billId = billId,
             excluded = excluded,
@@ -399,21 +404,16 @@ fun EditExpenseScreen(
                 }
             }
             OutlinedTextField(
-                value = amountText,
-                onValueChange = { input ->
-                    moneyInput(input)?.let {
-                        amountText = it
-                        amountError = false
-                    }
-                },
+                state = amountField,
+                inputTransformation = MoneyInput,
+                lineLimits = TextFieldLineLimits.SingleLine,
                 label = { Text("จำนวนเงิน (บาท)") },
                 prefix = { Text("฿ ", style = MaterialTheme.typography.headlineMedium) },
                 textStyle = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold),
                 isError = amountError,
                 supportingText = { if (amountError) Text("กรุณาใส่จำนวนเงินที่มากกว่า 0") },
-                singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Done),
-                keyboardActions = KeyboardActions(onDone = { save() }),
+                onKeyboardAction = { save() },
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(top = if (isNew) 0.dp else 8.dp)
@@ -495,16 +495,16 @@ fun EditExpenseScreen(
             }
 
             OutlinedTextField(
-                value = note,
-                onValueChange = { note = safeTake(it, MAX_NOTE_LENGTH) },
+                state = noteField,
+                inputTransformation = atMost(MAX_NOTE_LENGTH),
+                lineLimits = TextFieldLineLimits.SingleLine,
                 label = { Text("บันทึกช่วยจำ (ไม่บังคับ)") },
                 placeholder = { Text("เช่น ข้าวมันไก่, ค่า BTS") },
-                singleLine = true,
                 keyboardOptions = KeyboardOptions(
                     capitalization = KeyboardCapitalization.Sentences,
                     imeAction = ImeAction.Done,
                 ),
-                keyboardActions = KeyboardActions(onDone = { save() }),
+                onKeyboardAction = { save() },
                 modifier = Modifier.fillMaxWidth(),
             )
 

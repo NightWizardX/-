@@ -28,6 +28,14 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.InputTransformation
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.TextObfuscationMode
+import androidx.compose.foundation.text.input.clearText
+import androidx.compose.foundation.text.input.maxLengthReject
+import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -48,6 +56,7 @@ import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedSecureTextField
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -59,6 +68,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -71,8 +81,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -91,7 +99,6 @@ import com.nwx.expensetracker.data.Repository
 import com.nwx.expensetracker.data.TIME_FORMAT
 import com.nwx.expensetracker.data.ThaiDate
 import com.nwx.expensetracker.data.TooLargeException
-import com.nwx.expensetracker.data.safeTake
 import com.nwx.expensetracker.security.AppLock
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -119,14 +126,14 @@ fun SettingsScreen(
     val reauth = rememberReauth(lock)
     val scope = rememberCoroutineScope()
     val savedBudget by rememberData<Long?>(null, version) { repo.monthlyBudget }
-    var budgetText by rememberSaveable { mutableStateOf("") }
+    val budgetField = rememberTextFieldState()
 
-    /** The saved budget that [budgetText] was filled from: filling it again would undo what the user has typed since. */
+    /** The saved budget that [budgetField] was filled from: filling it again would undo what the user has typed since. */
     var budgetShown by rememberSaveable { mutableStateOf<Long?>(null) }
     LaunchedEffect(savedBudget) {
         val saved = savedBudget
         if (saved != null && saved != budgetShown) {
-            budgetText = if (saved > 0) Money.input(saved) else ""
+            budgetField.setTextAndPlaceCursorAtEnd(if (saved > 0) Money.input(saved) else "")
             budgetShown = saved
         }
     }
@@ -221,15 +228,16 @@ fun SettingsScreen(
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     OutlinedTextField(
-                        value = budgetText,
-                        onValueChange = { v -> moneyInput(v)?.let { budgetText = it } },
+                        state = budgetField,
+                        inputTransformation = MoneyInput,
+                        lineLimits = TextFieldLineLimits.SingleLine,
                         prefix = { Text("฿ ") },
-                        singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         modifier = Modifier.weight(1f),
                     )
                     Spacer(Modifier.width(8.dp))
                     IconButton(onClick = {
+                        val budgetText = budgetField.text.toString()
                         val parsed = Money.parse(budgetText)
                         // Only an empty field turns the budget off; a typo like "5000.." must not.
                         if (parsed == null && budgetText.isNotBlank()) {
@@ -492,12 +500,14 @@ private fun restoreProblem(e: Throwable): String = when {
  */
 @Composable
 private fun BackupPasswordDialog(creating: Boolean, error: String?, onConfirm: (CharArray) -> Unit, onDismiss: () -> Unit) {
-    var password by remember { mutableStateOf("") }
-    var again by remember { mutableStateOf("") }
+    // Only remembered, never in the saved state: Android keeps that outside the app.
+    val password = remember { TextFieldState() }
+    val again = remember { TextFieldState() }
     var visible by remember { mutableStateOf(false) }
-    val tooShort = password.length < BackupCrypto.MIN_PASSWORD_LENGTH
-    val mismatch = again.isNotEmpty() && again != password
-    val canConfirm = if (creating) !tooShort && again == password else password.isNotEmpty()
+    val length = password.text.length
+    val tooShort = length < BackupCrypto.MIN_PASSWORD_LENGTH
+    val same = password.text.contentEquals(again.text)
+    val canConfirm = if (creating) !tooShort && same else length > 0
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -515,23 +525,21 @@ private fun BackupPasswordDialog(creating: Boolean, error: String?, onConfirm: (
                     )
                 }
                 PasswordField(
-                    value = password,
-                    onChange = { password = it },
+                    state = password,
                     label = "รหัสผ่าน",
                     visible = visible,
-                    error = error ?: if (creating && password.isNotEmpty() && tooShort) {
-                        "ยังสั้นไป (${password.length}/${BackupCrypto.MIN_PASSWORD_LENGTH})"
+                    error = error ?: if (creating && length > 0 && tooShort) {
+                        "ยังสั้นไป ($length/${BackupCrypto.MIN_PASSWORD_LENGTH})"
                     } else {
                         null
                     },
                 )
                 if (creating) {
                     PasswordField(
-                        value = again,
-                        onChange = { again = it },
+                        state = again,
                         label = "ใส่รหัสผ่านอีกครั้ง",
                         visible = visible,
-                        error = if (mismatch) "รหัสผ่านสองช่องไม่ตรงกัน" else null,
+                        error = if (again.text.isNotEmpty() && !same) "รหัสผ่านสองช่องไม่ตรงกัน" else null,
                     )
                 }
                 Row(
@@ -546,9 +554,10 @@ private fun BackupPasswordDialog(creating: Boolean, error: String?, onConfirm: (
         },
         confirmButton = {
             TextButton(enabled = canConfirm, onClick = {
-                val chars = password.toCharArray()
-                password = ""
-                again = ""
+                val typed = password.text
+                val chars = CharArray(typed.length) { typed[it] }
+                password.clearText()
+                again.clearText()
                 onConfirm(chars)
             }) { Text(if (creating) "สร้างไฟล์" else "เปิดไฟล์") }
         },
@@ -557,17 +566,15 @@ private fun BackupPasswordDialog(creating: Boolean, error: String?, onConfirm: (
 }
 
 @Composable
-private fun PasswordField(value: String, onChange: (String) -> Unit, label: String, visible: Boolean, error: String?) {
-    OutlinedTextField(
-        value = value,
-        onValueChange = { if (it.length <= MAX_PASSWORD_LENGTH) onChange(it) },
+private fun PasswordField(state: TextFieldState, label: String, visible: Boolean, error: String?) {
+    // Asks for a password keyboard: no suggestions, nothing learned from what is typed. No copying either.
+    OutlinedSecureTextField(
+        state = state,
+        inputTransformation = InputTransformation.maxLengthReject(MAX_PASSWORD_LENGTH),
         label = { Text(label) },
-        singleLine = true,
         isError = error != null,
         supportingText = error?.let { { Text(it) } },
-        visualTransformation = if (visible) VisualTransformation.None else PasswordVisualTransformation(),
-        // A password keyboard: no suggestions, nothing learned from what is typed.
-        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
+        textObfuscationMode = if (visible) TextObfuscationMode.Visible else TextObfuscationMode.Hidden,
         modifier = Modifier.fillMaxWidth(),
     )
 }
@@ -635,17 +642,17 @@ fun CategoriesScreen(repo: Repository, onBack: () -> Unit) {
         ) {
             items(categories, key = { it.id }) { cat ->
                 ListItem(
-                    modifier = Modifier.clickable { editing = cat },
+                    onClick = { editing = cat },
                     colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                    verticalAlignment = Alignment.CenterVertically,
                     leadingContent = { CategoryBadge(cat) },
-                    headlineContent = {
-                        Text(cat.name, color = if (cat.hidden) MaterialTheme.colorScheme.onSurfaceVariant else Color.Unspecified)
-                    },
                     supportingContent = listOfNotNull(
                         "ซ่อนอยู่ – ไม่แสดงตอนบันทึก".takeIf { cat.hidden },
                         "ค่าใช้จ่ายคงที่".takeIf { cat.fixed },
                     ).takeIf { it.isNotEmpty() }?.let { lines -> { Text(lines.joinToString(" · ")) } },
-                )
+                ) {
+                    Text(cat.name, color = if (cat.hidden) MaterialTheme.colorScheme.onSurfaceVariant else Color.Unspecified)
+                }
                 HorizontalDivider()
             }
         }
@@ -685,9 +692,9 @@ private fun CategoryDialog(
     onSave: (Category) -> Unit,
     onDelete: () -> Unit,
 ) {
-    var name by remember { mutableStateOf(initial.name) }
-    var emoji by remember { mutableStateOf(initial.emoji) }
-    var color by remember { mutableStateOf(initial.color) }
+    val nameField = remember { TextFieldState(initial.name) }
+    val emojiField = remember { TextFieldState(initial.emoji) }
+    var color by remember { mutableIntStateOf(initial.color) }
     var visible by remember { mutableStateOf(!initial.hidden) }
     var fixed by remember { mutableStateOf(initial.fixed) }
     val isNew = initial.id == 0L
@@ -699,18 +706,18 @@ private fun CategoryDialog(
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     OutlinedTextField(
-                        value = emoji,
-                        onValueChange = { emoji = safeTake(it, MAX_EMOJI_LENGTH) },
+                        state = emojiField,
+                        inputTransformation = atMost(MAX_EMOJI_LENGTH),
+                        lineLimits = TextFieldLineLimits.SingleLine,
                         label = { Text("อีโมจิ") },
-                        singleLine = true,
                         modifier = Modifier.width(90.dp),
                     )
                     Spacer(Modifier.width(8.dp))
                     OutlinedTextField(
-                        value = name,
-                        onValueChange = { name = safeTake(it, MAX_CATEGORY_NAME_LENGTH) },
+                        state = nameField,
+                        inputTransformation = atMost(MAX_CATEGORY_NAME_LENGTH),
+                        lineLimits = TextFieldLineLimits.SingleLine,
                         label = { Text("ชื่อหมวด") },
-                        singleLine = true,
                         modifier = Modifier.weight(1f),
                     )
                 }
@@ -752,9 +759,11 @@ private fun CategoryDialog(
             }
         },
         confirmButton = {
+            val name = nameField.text.trim().toString()
+            val emoji = emojiField.text.trim().toString()
             TextButton(
-                enabled = name.isNotBlank() && emoji.isNotBlank(),
-                onClick = { onSave(initial.copy(name = name.trim(), emoji = emoji.trim(), color = color, hidden = !visible, fixed = fixed)) },
+                enabled = name.isNotEmpty() && emoji.isNotEmpty(),
+                onClick = { onSave(initial.copy(name = name, emoji = emoji, color = color, hidden = !visible, fixed = fixed)) },
             ) { Text("บันทึก") }
         },
         dismissButton = {

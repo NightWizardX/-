@@ -77,19 +77,20 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.SwipeToDismissBox
+import androidx.compose.material3.SwipeToDismissBoxDefaults
+import androidx.compose.material3.SwipeToDismissBoxState
 import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.rememberDateRangePickerState
-import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -108,6 +109,9 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -206,9 +210,10 @@ fun DashboardScreen(
                     onClick = { slipPicker.launchPicker(context, PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
                     containerColor = MaterialTheme.colorScheme.secondaryContainer,
                 ) { Icon(ReceiptIcon, contentDescription = "บันทึกจากรูปสลิป") }
+                val atTop by remember(listState) { derivedStateOf { listState.firstVisibleItemIndex < 2 } }
                 ExtendedFloatingActionButton(
                     onClick = onAdd,
-                    expanded = listState.firstVisibleItemIndex < 2,
+                    expanded = atTop,
                     icon = { Icon(Icons.Filled.Add, contentDescription = null) },
                     text = { Text("บันทึกรายจ่าย") },
                 )
@@ -849,39 +854,21 @@ private fun SwipeableExpenseRow(
     onEdit: (Long) -> Unit,
     onDelete: (Expense, onFailed: () -> Unit) -> Unit,
 ) {
-    // The swipe state is created once, so read the latest row/callback through updated state.
-    val currentExpense by rememberUpdatedState(e)
-    val currentOnDelete by rememberUpdatedState(onDelete)
-    // confirmValueChange may be called more than once per swipe; delete only once.
-    val fired = remember { BooleanArray(1) }
-    // Counts the deletions that failed.
-    var failures by remember { mutableIntStateOf(0) }
-    val state = rememberSwipeToDismissBoxState(
-        confirmValueChange = { value ->
-            when (value) {
-                SwipeToDismissBoxValue.EndToStart -> {
-                    if (!fired[0]) {
-                        fired[0] = true
-                        currentOnDelete(currentExpense) {
-                            fired[0] = false
-                            failures++
-                        }
-                    }
-                    true
-                }
-                SwipeToDismissBoxValue.Settled -> true
-                SwipeToDismissBoxValue.StartToEnd -> false
-            }
-        },
-    )
-    // "Undo" re-inserts the row under the same LazyColumn key, which restores its saved
-    // (dismissed) swipe state; bring it back into view. Also after a deletion that failed.
-    LaunchedEffect(failures) {
-        if (state.currentValue != SwipeToDismissBoxValue.Settled) state.snapTo(SwipeToDismissBoxValue.Settled)
+    // Not a saved state: "undo" puts the row back under the same key, where a saved "swiped away"
+    // would delete it once more.
+    val threshold = SwipeToDismissBoxDefaults.positionalThreshold
+    val state = remember { SwipeToDismissBoxState(SwipeToDismissBoxValue.Settled, threshold) }
+    val scope = rememberCoroutineScope()
+    val delete by rememberUpdatedState {
+        // Brings the row back if it couldn't be deleted.
+        onDelete(e) { scope.launch { state.reset() } }
     }
+    // The box calls onDismiss again whenever it is given another one, so it always gets this one.
+    val onDismiss = remember { { _: SwipeToDismissBoxValue -> delete() } }
     SwipeToDismissBox(
         state = state,
         enableDismissFromStartToEnd = false,
+        onDismiss = onDismiss,
         backgroundContent = {
             val armed = state.targetValue == SwipeToDismissBoxValue.EndToStart
             val bg by animateColorAsState(
@@ -909,43 +896,46 @@ private fun SwipeableExpenseRow(
             }
         },
     ) {
-        ExpenseRow(e, d, onEdit)
+        ExpenseRow(
+            e,
+            d,
+            onEdit,
+            // A screen reader can't swipe the row; it offers this instead.
+            Modifier.semantics {
+                customActions = listOf(CustomAccessibilityAction("ลบ") { delete(); true })
+            },
+        )
     }
 }
 
 @Composable
-private fun ExpenseRow(e: Expense, d: DashboardData, onEdit: (Long) -> Unit) {
+private fun ExpenseRow(e: Expense, d: DashboardData, onEdit: (Long) -> Unit, modifier: Modifier = Modifier) {
     val cat = categoryOf(e.categoryId, d.categories)
-    Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable { onEdit(e.id) },
-        shape = RoundedCornerShape(12.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+    ListItem(
+        onClick = { onEdit(e.id) },
+        modifier = modifier.fillMaxWidth(),
+        shapes = ListItemDefaults.shapes(shape = RoundedCornerShape(12.dp)),
+        colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+        verticalAlignment = Alignment.CenterVertically,
+        leadingContent = { CategoryBadge(cat) },
+        supportingContent = {
+            Text(
+                "${cat.name} · ${e.time.toLocalDateTime().format(TIME_FORMAT)} น." + when {
+                    e.billId != null -> " · จ่ายบิล"
+                    e.excluded -> " · ไม่นับในงบ"
+                    else -> ""
+                }
+            )
+        },
+        trailingContent = {
+            Text(
+                Money.format(e.amount),
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+            )
+        },
     ) {
-        ListItem(
-            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-            leadingContent = { CategoryBadge(cat) },
-            headlineContent = {
-                Text(e.note.ifBlank { cat.name }, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            },
-            supportingContent = {
-                Text(
-                    "${cat.name} · ${e.time.toLocalDateTime().format(TIME_FORMAT)} น." + when {
-                        e.billId != null -> " · จ่ายบิล"
-                        e.excluded -> " · ไม่นับในงบ"
-                        else -> ""
-                    }
-                )
-            },
-            trailingContent = {
-                Text(
-                    Money.format(e.amount),
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                )
-            },
-        )
+        Text(e.note.ifBlank { cat.name }, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 

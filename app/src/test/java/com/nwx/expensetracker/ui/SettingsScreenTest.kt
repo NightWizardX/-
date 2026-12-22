@@ -9,7 +9,8 @@ import androidx.activity.result.ActivityResultRegistryOwner
 import androidx.activity.result.contract.ActivityResultContract
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.junit4.StateRestorationTester
-import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
@@ -22,6 +23,10 @@ import com.nwx.expensetracker.data.testRepository
 import com.nwx.expensetracker.security.AppLock
 import com.nwx.expensetracker.security.FakeClock
 import com.nwx.expensetracker.security.SoftwareMac
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -29,6 +34,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowToast
+import java.time.LocalDate
 
 /** The files the settings screen makes and reads: a backup that exists is never lost by accident. */
 @RunWith(RobolectricTestRunner::class)
@@ -69,9 +75,68 @@ class SettingsScreenTest {
         }
     }
 
+    private fun isShown(text: String) = rule.onAllNodesWithText(text, substring = true).fetchSemanticsNodes().isNotEmpty()
+
     private fun waitForToast(start: String) = rule.waitUntil(20_000) {
         rule.waitForIdle()
         ShadowToast.getTextOfLatestToast()?.startsWith(start) == true
+    }
+
+    private fun startBackup(name: String) {
+        picked = documents.uri(name)
+        rule.onNodeWithText("สร้างไฟล์สำรอง").performScrollTo().performClick()
+        rule.waitUntil(10_000) { isShown("ตั้งรหัสผ่านไฟล์สำรอง") }
+    }
+
+    private fun typePasswordAndConfirm() {
+        rule.onNodeWithText("รหัสผ่าน").performTextInput(PASSWORD)
+        rule.onNodeWithText("ใส่รหัสผ่านอีกครั้ง").performTextInput(PASSWORD)
+        rule.onNodeWithText("สร้างไฟล์").performClick()
+    }
+
+    @Test
+    fun aFinishedBackupOpensAndIsNotAskedAboutAgain() {
+        documents.file("new.etbackup").createNewFile() // as the picker does
+        startBackup("new.etbackup")
+        typePasswordAndConfirm()
+        waitForToast("สร้างไฟล์สำรองแล้ว (รายจ่าย 1 รายการ) จำรหัสผ่าน")
+
+        val file = documents.file("new.etbackup")
+        assertEquals(1, file.inputStream().use { repo.readBackup(it, PASSWORD.toCharArray()) }.expenseCount)
+        assertEquals(LocalDate.now(), repo.lastBackup)
+
+        // Android closed the app meanwhile: the question about the file, whose "cancel" removes it, must not return.
+        restoration.emulateSavedInstanceStateRestore()
+        rule.waitForIdle()
+        assertFalse(isShown("ตั้งรหัสผ่านไฟล์สำรอง"))
+        assertTrue(file.length() > 0)
+    }
+
+    @Test
+    fun cancellingKeepsAnOlderBackupButNotAnEmptyFile() {
+        documents.file("old.etbackup").writeText("last month's backup")
+        startBackup("old.etbackup")
+        rule.onNodeWithText("ยกเลิก").performClick()
+        rule.waitForIdle()
+
+        documents.file("new.etbackup").createNewFile()
+        startBackup("new.etbackup")
+        rule.onNodeWithText("ยกเลิก").performClick()
+        rule.waitUntil(10_000) { !documents.file("new.etbackup").exists() }
+
+        assertEquals("last month's backup", documents.file("old.etbackup").readText())
+        assertNull(repo.lastBackup)
+    }
+
+    @Test
+    fun aBackupThatCannotBeWrittenKeepsTheOlderOne() {
+        documents.file("old.etbackup").writeText("last month's backup")
+        documents.offline = true
+        startBackup("old.etbackup")
+        typePasswordAndConfirm()
+        waitForToast("สร้างไฟล์สำรองไม่สำเร็จ")
+        assertEquals("last month's backup", documents.file("old.etbackup").readText())
+        assertNull(repo.lastBackup)
     }
 
     @Test
@@ -93,5 +158,9 @@ class SettingsScreenTest {
         restoration.emulateSavedInstanceStateRestore()
         rule.waitForIdle()
         rule.onNodeWithText("12000", substring = true).assertExists()
+    }
+
+    private companion object {
+        const val PASSWORD = "ออมเงิน 2569!"
     }
 }

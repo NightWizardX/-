@@ -2,6 +2,7 @@ package com.nwx.expensetracker.data
 
 import android.content.ContentValues
 import android.content.Context
+import androidx.core.content.edit
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
@@ -204,19 +205,19 @@ class Repository internal constructor(context: Context, private val helper: Expe
     var planCardDismissed: Long
         get() = prefs.getLong("plan_card_dismissed", 0L)
         set(value) {
-            prefs.edit().putLong("plan_card_dismissed", value).apply()
+            prefs.edit { putLong("plan_card_dismissed", value) }
             changed()
         }
 
     var lastCategoryId: Long
         get() = prefs.getLong("last_category", 0L)
-        set(value) = prefs.edit().putLong("last_category", value).apply()
+        set(value) = prefs.edit { putLong("last_category", value) }
 
     /** When the user last made an encrypted backup file on this phone; null if never. */
     var lastBackup: LocalDate?
         get() = prefs.getString("last_backup", null)?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
         set(value) {
-            prefs.edit().putString("last_backup", value?.toString()).apply()
+            prefs.edit { putString("last_backup", value?.toString()) }
             changed()
         }
 
@@ -224,7 +225,7 @@ class Repository internal constructor(context: Context, private val helper: Expe
         get() = prefs.getString("last_period", null)
             ?.let { name -> PeriodType.entries.firstOrNull { it.name == name } }
             ?: PeriodType.MONTH
-        set(value) = prefs.edit().putString("last_period", value.name).apply()
+        set(value) = prefs.edit { putString("last_period", value.name) }
 
     // ---------- dashboard ----------
 
@@ -392,7 +393,10 @@ class Repository internal constructor(context: Context, private val helper: Expe
     fun restoreBackup(backup: Backup) {
         Backup.replaceAll(helper.writableDatabase, backup)
         // These point at records of the replaced data.
-        prefs.edit().remove("plan_card_dismissed").remove("last_category").apply()
+        prefs.edit {
+            remove("plan_card_dismissed")
+            remove("last_category")
+        }
         changed()
     }
 
@@ -443,7 +447,7 @@ class Repository internal constructor(context: Context, private val helper: Expe
         fun deleteEverything(context: Context) = synchronized(this) {
             close()
             SecureDatabase.deleteEverything(context.applicationContext)
-            context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit().clear().commit()
+            context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit(commit = true) { clear() }
         }
     }
 }

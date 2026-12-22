@@ -7,11 +7,12 @@ import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
 import android.graphics.Matrix
 import android.graphics.Rect
-import android.media.ExifInterface
 import android.net.Uri
 import android.os.Build
 import android.provider.DocumentsContract
 import android.provider.MediaStore
+import androidx.core.graphics.scale
+import androidx.exifinterface.media.ExifInterface
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.BinaryBitmap
 import com.google.zxing.DecodeHintType
@@ -116,7 +117,7 @@ object SlipReader {
                 ?.let { rotateByExif(resolver, uri, it) }
                 ?: throw SlipReadException(true, "cannot decode")
             val (w, h) = targetSize(bitmap.width, bitmap.height)
-            val scaled = if (w != bitmap.width || h != bitmap.height) Bitmap.createScaledBitmap(bitmap, w, h, true) else bitmap
+            val scaled = if (w != bitmap.width || h != bitmap.height) bitmap.scale(w, h) else bitmap
             if (scaled !== bitmap) bitmap.recycle()
             scaled
         }
@@ -138,18 +139,9 @@ object SlipReader {
     }
 
     private fun rotateByExif(resolver: ContentResolver, uri: Uri, bitmap: Bitmap): Bitmap {
-        val orientation = runCatching {
-            resolver.openInputStream(uri)?.use {
-                ExifInterface(it).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
-            }
-        }.getOrNull() ?: return bitmap
-        val degrees = when (orientation) {
-            ExifInterface.ORIENTATION_ROTATE_90 -> 90f
-            ExifInterface.ORIENTATION_ROTATE_180 -> 180f
-            ExifInterface.ORIENTATION_ROTATE_270 -> 270f
-            else -> return bitmap
-        }
-        val rotated = Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, Matrix().apply { postRotate(degrees) }, true)
+        val degrees = runCatching { resolver.openInputStream(uri)?.use { ExifInterface(it).rotationDegrees } }.getOrNull() ?: 0
+        if (degrees == 0) return bitmap
+        val rotated = Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, Matrix().apply { postRotate(degrees.toFloat()) }, true)
         if (rotated !== bitmap) bitmap.recycle()
         return rotated
     }

@@ -82,7 +82,7 @@ class PlanStoreTest {
         spend(day(1), baht(2_000), excluded = true)
         val s = repo.plans.status(p, day(1))
         assertEquals(baht(200), s.today!!.limit)
-        assertEquals(0L, s.today!!.spent)
+        assertEquals(0L, s.today.spent)
         assertTrue(s.bills.first { it.bill.id == rent.id }.isPaid)
         assertEquals(listOf(false, false), s.bills.filter { it.bill.id != rent.id }.map { it.isPaid })
     }

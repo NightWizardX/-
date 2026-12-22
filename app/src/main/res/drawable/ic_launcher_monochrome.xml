@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The wallet of ic_launcher_foreground as one shape: only where it is opaque counts, the launcher picks the colour. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path android:fillColor="#FFFFFFFF" android:pathData="M36,35 L66,25 L70,35 Z" />
+    <path android:fillColor="#FFFFFFFF" android:pathData="M36,38 H72 A6,6 0 0 1 78,44 V46 H59 A10,10 0 0 0 59,66 H78 V68 A6,6 0 0 1 72,74 H36 A6,6 0 0 1 30,68 V44 A6,6 0 0 1 36,38 Z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:fillType="evenOdd"
+        android:pathData="M59,49 H81 V63 H59 A7,7 0 0 1 59,49 Z M57.5,56 A3,3 0 1 0 63.5,56 A3,3 0 1 0 57.5,56 Z" />
+</vector>

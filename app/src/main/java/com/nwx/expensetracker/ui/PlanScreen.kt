@@ -23,6 +23,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -61,6 +63,7 @@ import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -89,7 +92,6 @@ import com.nwx.expensetracker.data.Plan
 import com.nwx.expensetracker.data.PlanStatus
 import com.nwx.expensetracker.data.Repository
 import com.nwx.expensetracker.data.ThaiDate
-import com.nwx.expensetracker.data.safeTake
 import com.nwx.expensetracker.data.toLocalDateTime
 import com.nwx.expensetracker.data.toMillis
 import com.nwx.expensetracker.data.toUtcMillis
@@ -352,7 +354,7 @@ fun PlanScreen(
     }
     var menu by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
-    var addingIncome by remember { mutableStateOf(false) }
+    var addingIncome by rememberSaveable { mutableStateOf(false) }
     var deletingIncome by remember { mutableStateOf<Income?>(null) }
 
     Scaffold(
@@ -745,11 +747,12 @@ private fun IncomeDialog(
     onDismiss: () -> Unit,
     onSave: (amount: Long, date: LocalDate, note: String) -> Unit,
 ) {
-    var amountText by rememberSaveable { mutableStateOf("") }
-    var note by rememberSaveable { mutableStateOf("") }
-    var date by remember { mutableStateOf(to) }
+    val amountField = rememberTextFieldState()
+    val noteField = rememberTextFieldState()
+    var day by rememberSaveable { mutableLongStateOf(to.toEpochDay()) }
+    val date = LocalDate.ofEpochDay(day)
     var picking by remember { mutableStateOf(false) }
-    val amount = Money.parse(amountText)
+    val amount = Money.parse(amountField.text.toString())
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -757,19 +760,19 @@ private fun IncomeDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 OutlinedTextField(
-                    value = amountText,
-                    onValueChange = { v -> moneyInput(v)?.let { amountText = it } },
+                    state = amountField,
+                    inputTransformation = MoneyInput,
+                    lineLimits = TextFieldLineLimits.SingleLine,
                     label = { Text("จำนวนเงิน (บาท)") },
                     prefix = { Text("฿ ") },
-                    singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                 )
                 OutlinedTextField(
-                    value = note,
-                    onValueChange = { note = safeTake(it, MAX_NOTE_LENGTH) },
+                    state = noteField,
+                    inputTransformation = atMost(MAX_NOTE_LENGTH),
+                    lineLimits = TextFieldLineLimits.SingleLine,
                     label = { Text("ที่มา (ไม่บังคับ)") },
                     placeholder = { Text("เช่น งานเสริม, ขายของ") },
-                    singleLine = true,
                 )
                 AssistChip(
                     onClick = { picking = true },
@@ -784,7 +787,7 @@ private fun IncomeDialog(
             }
         },
         confirmButton = {
-            TextButton(enabled = amount != null, onClick = { amount?.let { onSave(it, date, note.trim()) } }) { Text("บันทึก") }
+            TextButton(enabled = amount != null, onClick = { amount?.let { onSave(it, date, noteField.text.trim().toString()) } }) { Text("บันทึก") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("ยกเลิก") } },
     )
@@ -798,7 +801,7 @@ private fun IncomeDialog(
             onDismissRequest = { picking = false },
             confirmButton = {
                 TextButton(onClick = {
-                    state.selectedDateMillis?.let { date = it.utcToLocalDate() }
+                    state.selectedDateMillis?.let { day = it.utcToLocalDate().toEpochDay() }
                     picking = false
                 }) { Text("ตกลง") }
             },
