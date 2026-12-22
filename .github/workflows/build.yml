@@ -125,9 +125,75 @@ jobs:
             app/build/reports/androidTests/
             app/build/outputs/androidTest-results/
 
+  smoke-test:
+    # Uses the APK itself, as people install it. All other tests run debug builds, without what R8
+    # does to the app. It has libraries for ARM phones only, which Google's own images can run (the
+    # smaller ones of the device tests can't).
+    name: smoke-test (Android ${{ matrix.android }})
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { android: "11", image: "system-images;android-30;google_apis;x86_64" }
+          - { android: "17", image: "system-images;android-37.0;google_apis;x86_64" }
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: expense-tracker-apk
+
+      # The emulator needs hardware virtualization: let the runner's user open /dev/kvm.
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Start an Android ${{ matrix.android }} emulator
+        env:
+          IMAGE: ${{ matrix.image }}
+        run: |
+          export ANDROID_AVD_HOME="$HOME/.android/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          TOOLS="$ANDROID_HOME/cmdline-tools/latest/bin"
+          yes | "$TOOLS/sdkmanager" --install emulator platform-tools "$IMAGE" > /dev/null
+          echo no | "$TOOLS/avdmanager" create avd --name phone --device pixel_6 --package "$IMAGE"
+          # With a keyboard of its own, the emulator doesn't show the one on the screen.
+          echo "hw.keyboard=yes" >> "$ANDROID_AVD_HOME/phone.avd/config.ini"
+          nohup "$ANDROID_HOME/emulator/emulator" -avd phone -memory 4096 -gpu swiftshader_indirect \
+            -no-window -no-audio -no-boot-anim -no-snapshot -camera-back none -camera-front none > emulator.log 2>&1 &
+          EMULATOR=$!
+          started() { [ "$("$ANDROID_HOME/platform-tools/adb" shell getprop sys.boot_completed 2> /dev/null)" = 1 ]; }
+          for _ in $(seq 150); do
+            if started; then exit 0; fi
+            kill -0 "$EMULATOR" || break
+            sleep 2
+          done
+          echo "::error::The emulator ended, or didn't start within 5 minutes."
+          tail -n 100 emulator.log
+          exit 1
+
+      - name: Use the app
+        run: python3 scripts/smoke-test.py expense-tracker.apk
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: smoke-test-failure-${{ matrix.android }}
+          path: |
+            smoke-test-failure/
+            emulator.log
+          if-no-files-found: ignore
+
   release:
-    # Nothing is published unless the database code also passed on Android itself.
-    needs: [build, device-tests]
+    # Nothing is published unless the database code passed on Android itself, and the APK works there.
+    needs: [build, device-tests, smoke-test]
     # Only the default branch replaces the APK people install.
     if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
     runs-on: ubuntu-latest
