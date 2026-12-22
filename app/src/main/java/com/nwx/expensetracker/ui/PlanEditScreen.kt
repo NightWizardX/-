@@ -357,7 +357,7 @@ fun PlanEditScreen(repo: Repository, planId: Long?, today: LocalDate, onDone: ()
                             }
                         }
                     }
-                    PayKind.WEEKLY -> FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    PayKind.WEEKLY -> FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         DayOfWeek.values().forEach { dow ->
                             FilterChip(
                                 selected = weekDay == dow.value,
@@ -365,7 +365,7 @@ fun PlanEditScreen(repo: Repository, planId: Long?, today: LocalDate, onDone: ()
                                     weekDay = dow.value
                                     customEnd = ""
                                 },
-                                label = { Text(weekDayLabel(dow.value)) },
+                                label = { Text(weekDayLabel(dow.value), modifier = CHIP_TEXT) },
                             )
                         }
                     }

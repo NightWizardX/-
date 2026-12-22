@@ -440,7 +440,7 @@ fun EditExpenseScreen(
             CategoryGrid(choosable.orEmpty(), categoryId, onSelect = { categoryId = it })
 
             Column {
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     WhenChip(
                         dateTime = dateTime,
                         today = today,
@@ -612,7 +612,7 @@ private fun MenuChip(
     Box {
         AssistChip(
             onClick = { open = true },
-            label = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            label = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = CHIP_TEXT) },
             leadingIcon = icon?.let { { Icon(it, contentDescription = null, modifier = Modifier.size(AssistChipDefaults.IconSize)) } },
             trailingIcon = { Icon(Icons.Filled.ArrowDropDown, contentDescription = null, modifier = Modifier.size(AssistChipDefaults.IconSize)) },
             colors = if (standsOut) {

@@ -35,6 +35,7 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
+import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -639,8 +640,8 @@ private fun IncomeDialog(
                 )
                 AssistChip(
                     onClick = { picking = true },
-                    label = { Text(ThaiDate.relative(date, today)) },
-                    leadingIcon = { Icon(Icons.Filled.DateRange, contentDescription = null) },
+                    label = { Text(ThaiDate.relative(date, today), modifier = CHIP_TEXT) },
+                    leadingIcon = { Icon(Icons.Filled.DateRange, contentDescription = null, modifier = Modifier.size(AssistChipDefaults.IconSize)) },
                 )
                 Text(
                     "งบรายวันเพิ่มขึ้นตั้งแต่วันที่ได้รับ",

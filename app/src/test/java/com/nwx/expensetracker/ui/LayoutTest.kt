@@ -1,8 +1,14 @@
 package com.nwx.expensetracker.ui
 
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -15,10 +21,13 @@ import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.ComposeTestRule
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.requestFocus
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.dp
 import com.nwx.expensetracker.data.PeriodType
@@ -57,6 +66,23 @@ class LayoutTest {
     fun aLongTitleFitsTheBar() {
         rule.setContent { AppTheme { AppScreen("ล็อกแอปและความปลอดภัย", onBack = {}, scrolled = { false }) {} } }
         rule.assertOnOneLine("ล็อกแอปและความปลอดภัย")
+    }
+
+    @Test
+    fun theTitleBarDoesNotCoverWhatAKeyboardGoesBackUpTo() {
+        rule.setContent {
+            AppTheme {
+                AppScreen("ตั้งค่า", onBack = {}, scrolled = { true }) { bars ->
+                    Column(Modifier.verticalScroll(rememberScrollState()).padding(contentPadding(bars))) {
+                        repeat(40) { Text("บรรทัด $it", Modifier.focusable()) }
+                    }
+                }
+            }
+        }
+        rule.onNodeWithText("บรรทัด 39").requestFocus()
+        rule.onNodeWithText("บรรทัด 20").requestFocus()
+        val barEnds = rule.onNodeWithContentDescription("กลับ").getUnclippedBoundsInRoot().bottom
+        assertTrue(rule.onNodeWithText("บรรทัด 20").getUnclippedBoundsInRoot().top >= barEnds)
     }
 
     @Test

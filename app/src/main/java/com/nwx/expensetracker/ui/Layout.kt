@@ -6,6 +6,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -69,7 +70,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.times
 
 /**
- * A screen with a title bar. The bar stands out from the content while that has [scrolled] under it.
+ * A screen with a title bar. The bar stands out from the [content] while some of that has [scrolled] away.
  * [onBack] null: the first screen, which has nothing to go back to.
  */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -114,8 +115,20 @@ internal fun AppScreen(
         bottomBar = bottomBar,
         snackbarHost = snackbarHost,
         floatingActionButton = floatingActionButton,
-        content = content,
-    )
+    ) { bars ->
+        // The content ends at the title bar. If it went on under the bar, that would cover what one goes back up
+        // to with a keyboard or a switch.
+        Box(Modifier.padding(top = bars.calculateTopPadding())) {
+            val direction = LocalLayoutDirection.current
+            content(
+                PaddingValues(
+                    start = bars.calculateStartPadding(direction),
+                    end = bars.calculateEndPadding(direction),
+                    bottom = bars.calculateBottomPadding(),
+                )
+            )
+        }
+    }
 }
 
 /** Wider than this, lines get hard to read and amounts end up far from what they are for. */
@@ -126,7 +139,7 @@ private val MAX_CONTENT_WIDTH = 640.dp
 internal fun sideMargin(): Dp = maxOf(16.dp, (LocalWindowInfo.current.containerDpSize.width - MAX_CONTENT_WIDTH) / 2)
 
 /**
- * The padding for scrolling content: past the [bars] of the screen, which it may scroll under, and the
+ * The padding for scrolling content: past the [bars] of the phone, which it may scroll under, and the
  * margins around it.
  */
 @Composable
@@ -140,6 +153,9 @@ internal fun contentPadding(bars: PaddingValues, top: Dp = 8.dp, bottom: Dp = 24
         bottom = bars.calculateBottomPadding() + bottom,
     )
 }
+
+/** For the text of a chip. With large text a chip grows, but only as high as the text, which would then touch its edge. */
+internal val CHIP_TEXT = Modifier.padding(vertical = 4.dp)
 
 /** What stays in reach below a form: its save button. While typing it is above the keyboard. */
 @Composable
