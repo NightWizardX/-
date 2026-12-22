@@ -300,6 +300,39 @@ class AppTest {
         waitFor(NOTE)
     }
 
+    private fun ask(wanted: Request) {
+        request.value = wanted
+        rule.waitUntil(5_000) { rule.waitForIdle(); request.value == null }
+        rule.waitForIdle()
+    }
+
+    @Test
+    fun theShortcutOpensAnEmptyForm() {
+        start()
+        openSettings()
+        ask(Request.AddExpense)
+        waitFor(NOTE)
+        rule.onNodeWithText(NOTE).performScrollTo().performTextInput("ข้าวมันไก่")
+
+        // Pressed again meanwhile: what has been typed stays, and there is one form to close.
+        ask(Request.AddExpense)
+        assertTrue(isShown("ข้าวมันไก่"))
+        pressBack()
+        assertFalse(isShown(NOTE))
+        assertTrue(isShown(SECURITY))
+    }
+
+    @Test
+    fun theShortcutForSlipsOpensThePicker() {
+        start()
+        picked = Uri.parse("content://nowhere/slip")
+        ask(Request.PickSlip)
+        assertEquals(1, pickerOpened)
+        waitFor(NOTE)
+        pressBack()
+        assertTrue(isShown(DASHBOARD))
+    }
+
     @Test
     fun theLockIsOfferedOnce() {
         lock.asked = false

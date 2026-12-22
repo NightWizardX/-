@@ -1,11 +1,10 @@
 package com.nwx.expensetracker
 
-import android.content.ContentResolver
 import android.content.Intent
 import android.content.res.Configuration
-import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -33,7 +32,7 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.window.DialogProperties
-import androidx.core.content.IntentCompat
+import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
@@ -56,7 +55,9 @@ import com.nwx.expensetracker.ui.PlanScreen
 import com.nwx.expensetracker.ui.SecurityScreen
 import com.nwx.expensetracker.ui.SettingsScreen
 import com.nwx.expensetracker.ui.launchPicker
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.time.Duration
 import java.time.LocalDate
 import java.time.LocalDateTime
@@ -71,9 +72,16 @@ class MainActivity : FragmentActivity() { // BiometricPrompt needs a FragmentAct
     private lateinit var lock: AppLock
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        val splashScreen = installSplashScreen() // changes the theme, so it comes first
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         lock = AppLock.get(this)
+        // From the icon straight to the first screen, without a blank one in between while the data
+        // opens. If that takes long (encrypting the data of an old version), OpeningScreen says so.
+        val started = SystemClock.uptimeMillis()
+        splashScreen.setKeepOnScreenCondition {
+            !lock.locked.value && AppData.state.value == AppData.State.Opening && SystemClock.uptimeMillis() - started < 1_000
+        }
         // BiometricPrompt has to be made before the activity starts.
         val deviceAuth = SystemDeviceAuth(this)
         // Recent apps shows the app's icon instead of a picture of the last screen (Android 13+;
@@ -81,8 +89,12 @@ class MainActivity : FragmentActivity() { // BiometricPrompt needs a FragmentAct
         if (Build.VERSION.SDK_INT >= 33) setRecentsScreenshotEnabled(false)
         protectScreen()
         // After a restart the saved screens already hold what was asked for.
-        if (savedInstanceState == null) request.value = requestFrom(intent)
+        if (savedInstanceState == null) request.value = Request.from(intent)
         AppData.open(this)
+        if (savedInstanceState == null) {
+            // A convenience: a launcher that has trouble with it is no reason to fail.
+            AppScope.launch(Dispatchers.Default) { runCatching { publishShortcuts(applicationContext) } }
+        }
         setContent {
             AppTheme {
                 CompositionLocalProvider(LocalDeviceAuth provides deviceAuth) {
@@ -112,18 +124,7 @@ class MainActivity : FragmentActivity() { // BiometricPrompt needs a FragmentAct
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        requestFrom(intent)?.let { request.value = it }
-    }
-
-    private fun requestFrom(intent: Intent?): Request? {
-        if (intent?.action != Intent.ACTION_SEND || intent.type?.startsWith("image/") != true) return null
-        // Opened from Recent apps with the intent of an earlier share: that slip has been dealt with.
-        if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return null
-        // Only content:// (the sharing app grants access to that one item); a file:// path could
-        // point into this app's private storage.
-        return IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
-            ?.takeIf { it.scheme == ContentResolver.SCHEME_CONTENT }
-            ?.let { Request.ReadSlip(it.toString()) }
+        Request.from(intent)?.let { request.value = it }
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
@@ -132,12 +133,6 @@ class MainActivity : FragmentActivity() { // BiometricPrompt needs a FragmentAct
         // status/navigation bar icon colors for the new theme.
         enableEdgeToEdge()
     }
-}
-
-/** What another app wants this one to do. */
-internal sealed interface Request {
-    /** Read the slip image shared to the app ("แชร์" → บันทึกรายจ่าย). */
-    data class ReadSlip(val uri: String) : Request
 }
 
 private val PeriodSaver = listSaver<Period, String>(
@@ -206,6 +201,7 @@ internal fun App(
     val slipPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) stack.open(Screen.Edit(null, LocalDate.now(), uri.toString()))
     }
+    fun pickSlip() = slipPicker.launchPicker(context, PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
 
     LaunchedEffect(request.value) {
         when (val wanted = request.value) {
@@ -215,6 +211,12 @@ internal fun App(
                 val open = stack.places.any { (it.screen as? Screen.Edit)?.slip == wanted.uri }
                 if (!open) stack.open(Screen.Edit(null, LocalDate.now(), wanted.uri))
             }
+            Request.AddExpense -> {
+                // A new expense that is being typed in stays, instead of another empty form on top of it.
+                val top = stack.top.screen
+                if (top !is Screen.Edit || top.expenseId != null) stack.open(Screen.Edit(null, LocalDate.now()))
+            }
+            Request.PickSlip -> pickSlip()
         }
         request.value = null
     }
@@ -235,7 +237,7 @@ internal fun App(
                     val date = if (period.type == PeriodType.DAY) period.start else LocalDate.now()
                     stack.open(Screen.Edit(null, date), from = place)
                 },
-                onSlip = { slipPicker.launchPicker(context, PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+                onSlip = ::pickSlip,
                 onEdit = { stack.open(Screen.Edit(it, LocalDate.now()), from = place) },
                 onSettings = { stack.open(Screen.Settings, from = place) },
                 onPlan = { stack.open(Screen.PlanOverview(null), from = place) },

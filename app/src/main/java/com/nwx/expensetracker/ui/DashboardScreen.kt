@@ -127,9 +127,9 @@ import com.nwx.expensetracker.data.categoryOf
 import com.nwx.expensetracker.data.toLocalDateTime
 import com.nwx.expensetracker.data.toUtcMillis
 import com.nwx.expensetracker.data.utcToLocalDate
+import kotlinx.coroutines.launch
 import java.time.LocalDate
 import kotlin.math.abs
-import kotlinx.coroutines.launch
 
 /** The daily budget card's data: the current or just-finished plan, and which card the user closed. */
 private class PlanCardData(val status: PlanStatus?, val dismissed: Long)

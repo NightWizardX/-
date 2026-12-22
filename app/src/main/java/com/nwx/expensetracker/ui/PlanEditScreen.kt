@@ -83,11 +83,11 @@ import com.nwx.expensetracker.data.startMillis
 import com.nwx.expensetracker.data.toLocalDateTime
 import com.nwx.expensetracker.data.toUtcMillis
 import com.nwx.expensetracker.data.utcToLocalDate
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.temporal.ChronoUnit
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 
 /** One bill in the form. [key] tells rows apart (new rows have no [id] yet); amounts stay as typed. */
 private class BillRow(val key: Long, val id: Long, name: String, amount: String) {
