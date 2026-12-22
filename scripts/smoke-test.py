@@ -19,10 +19,12 @@ Needs one running emulator that can run ARM apps (the "google_apis" images of An
 can, except that of 13) and adb, from $ANDROID_HOME/platform-tools or the PATH. Real phones are
 refused: the app is removed first, and its data with it.
 """
+import io
 import os
 import re
 import subprocess
 import sys
+import tarfile
 import time
 import xml.etree.ElementTree as ElementTree
 from collections import namedtuple
@@ -260,25 +262,36 @@ def become_root():
     retry("adb doesn't come back as root", root)
 
 
-def database_is_encrypted():
-    head = shell(f"head -c 16 {HOME}/databases/expenses.db | xxd -p").strip()
-    if len(head) != 32:
-        raise Failure(f"the database can't be read: {head}")
-    return not bytes.fromhex(head).startswith(b"SQLite format 3")
+def app_files():
+    """The app's files by name. They are searched here, as grep on Android 12 finds nothing in an open database."""
+    command = f"tar -c {HOME} /data/user_de/0/{PACKAGE} 2>/dev/null; echo END"
+    try:
+        archive = subprocess.run([ADB, "exec-out", command], stdout=subprocess.PIPE, timeout=120).stdout
+        if not archive.endswith(b"END\n"):
+            raise Failure("the app's files didn't all arrive")
+        with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
+            return {file.name: tar.extractfile(file).read() for file in tar if file.isfile()}
+    except (subprocess.TimeoutExpired, tarfile.TarError) as e:
+        raise Failure(f"the app's files can't be read: {e}") from None
 
 
 def files_that_tell():
-    """The files of the app that what was typed can be read in."""
-    return shell(f"grep -rlF -e {NOTE} -e {PIN} {HOME} /data/user_de/0/{PACKAGE} 2>/dev/null", must_work=False).split()
+    """Those of the app's files that hold what was typed for all to read. An open database is always one of them."""
+    files = app_files()
+    if not any(name.endswith("/databases/expenses.db") for name in files):
+        raise Failure(f"the database is not among the app's files: {', '.join(sorted(files))}")
+    typed = [text.encode(encoding) for text in (NOTE, PIN) for encoding in ("utf-8", "utf-16-le")]
+    return sorted(
+        name for name, content in files.items()
+        if content.startswith(b"SQLite format 3") or any(text in content for text in typed)
+    )
 
 
 def check_files():
     """Whoever gets hold of the app's files must learn nothing."""
-    if not database_is_encrypted():
-        raise Failure("the database is not encrypted")
     found = files_that_tell()
     if found:
-        raise Failure(f"what was typed can be read in {', '.join(found)}")
+        raise Failure(f"not encrypted: {', '.join(found)}")
 
 
 def update(old_apk, apk):
@@ -287,8 +300,8 @@ def update(old_apk, apk):
     adb("install", old_apk, timeout=300)
     start(FROM_ICON)
     record("20", open_old_form)
-    if database_is_encrypted() or not files_that_tell():
-        raise Failure("the old version encrypts its data too, so this update shows nothing")
+    if not files_that_tell():
+        raise Failure("the old version's files tell nothing, so looking into those of the new one proves nothing")
     open_old_form()
     fill_in("จำนวนเงิน (บาท)", "45")
     shell("input keyevent KEYCODE_HOME")
