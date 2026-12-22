@@ -100,6 +100,11 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
 
+      # Gradle installs the emulator only for a system image that says it needs it, and the one of
+      # Android 8.1 doesn't.
+      - name: Install the emulator
+        run: '"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install emulator'
+
       - name: Run the device tests on an Android ${{ matrix.android }} emulator
         run: gradle ${{ matrix.device }}DebugAndroidTest -Pandroid.testoptions.manageddevices.emulator.gpu=swiftshader_indirect --stacktrace
 
