@@ -2,19 +2,14 @@ package com.nwx.expensetracker.ui
 
 import android.widget.Toast
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -27,7 +22,6 @@ import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.Button
@@ -46,14 +40,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -74,6 +62,8 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
@@ -93,11 +83,11 @@ import com.nwx.expensetracker.data.startMillis
 import com.nwx.expensetracker.data.toLocalDateTime
 import com.nwx.expensetracker.data.toUtcMillis
 import com.nwx.expensetracker.data.utcToLocalDate
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.temporal.ChronoUnit
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /** One bill in the form. [key] tells rows apart (new rows have no [id] yet); amounts stay as typed. */
 private class BillRow(val key: Long, val id: Long, name: String, amount: String) {
@@ -307,77 +297,50 @@ fun PlanEditScreen(repo: Repository, planId: Long?, today: LocalDate, onDone: ()
         }
     }
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text(if (isNew) "ตั้งแผนเก็บเงิน" else "แก้ไขแผน") },
-                navigationIcon = {
-                    IconButton(onClick = onDone) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "กลับ") }
-                },
-            )
-        },
+    val scroll = rememberScrollState()
+
+    AppScreen(
+        title = if (isNew) "ตั้งแผนเก็บเงิน" else "แก้ไขแผน",
+        onBack = onDone,
+        scrolled = { scroll.canScrollBackward },
         bottomBar = {
-            Surface(tonalElevation = 3.dp) {
-                Column(
-                    Modifier
+            BottomBar {
+                PlanPreview(
+                    isNew = isNew,
+                    draft = draft,
+                    status = status,
+                    usual = c?.usual,
+                    billsTotal = billsTotal,
+                    onTarget = { targetField.setTextAndPlaceCursorAtEnd(if (it > 0) Money.input(it) else "") },
+                )
+                Spacer(Modifier.height(10.dp))
+                Button(
+                    onClick = { save() },
+                    enabled = loaded && !saving,
+                    modifier = Modifier
                         .fillMaxWidth()
-                        .navigationBarsPadding()
-                        .imePadding()
-                        .padding(horizontal = 16.dp, vertical = 12.dp)
-                ) {
-                    PlanPreview(
-                        isNew = isNew,
-                        draft = draft,
-                        status = status,
-                        usual = c?.usual,
-                        billsTotal = billsTotal,
-                        onTarget = { targetField.setTextAndPlaceCursorAtEnd(if (it > 0) Money.input(it) else "") },
-                    )
-                    Spacer(Modifier.height(10.dp))
-                    Button(
-                        onClick = { save() },
-                        enabled = loaded && !saving,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(52.dp),
-                    ) { Text(if (isNew) "เริ่มแผน" else "บันทึก", style = MaterialTheme.typography.titleMedium) }
-                }
+                        .height(56.dp),
+                ) { Text(if (isNew) "เริ่มแผน" else "บันทึก", style = MaterialTheme.typography.titleMedium) }
             }
         },
     ) { padding ->
         if (!loaded) {
             Loading(Modifier.padding(padding))
-            return@Scaffold
+            return@AppScreen
         }
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 8.dp),
+                .verticalScroll(scroll)
+                .padding(horizontal = sideMargin(), vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(24.dp),
         ) {
             FormSection("เงินเข้าเมื่อไร") {
-                // With large text a label takes two lines: every button then grows to the same height.
-                SingleChoiceSegmentedButtonRow(
-                    Modifier
-                        .fillMaxWidth()
-                        .height(IntrinsicSize.Min)
-                ) {
-                    PayKind.entries.forEach { kind ->
-                        SegmentedButton(
-                            selected = payKind == kind,
-                            onClick = {
-                                payKind = kind
-                                customEnd = ""
-                            },
-                            shape = SegmentedButtonDefaults.itemShape(kind.ordinal, PayKind.entries.size),
-                            modifier = Modifier.fillMaxHeight(),
-                            // No check mark, so three labels fit side by side on a small phone.
-                            icon = {},
-                        ) { Text(kind.label, textAlign = TextAlign.Center) }
-                    }
-                }
+                ChoiceButtons(PayKind.entries, payKind, PayKind::label, onSelect = {
+                    payKind = it
+                    customEnd = ""
+                })
                 Spacer(Modifier.height(12.dp))
                 when (payKind) {
                     PayKind.MONTHLY -> ExposedDropdownMenuBox(expanded = dayMenu, onExpandedChange = { dayMenu = it }) {
@@ -632,7 +595,7 @@ private fun PlanPreview(
 }
 
 /** The amount in a field that may stay empty (0). Null: what is there is no amount. */
-private fun moneyOrNothing(field: TextFieldState): Long? {
+internal fun moneyOrNothing(field: TextFieldState): Long? {
     val text = field.text.toString()
     return if (text.isBlank()) 0L else Money.parse(text)
 }
@@ -651,7 +614,12 @@ private fun HintWithAction(text: String, color: Color, suggested: Long?, onTarge
 @Composable
 private fun FormSection(title: String, subtitle: String? = null, content: @Composable () -> Unit) {
     Column {
-        Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+        Text(
+            title,
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.semantics { heading() },
+        )
         if (subtitle != null) {
             Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }

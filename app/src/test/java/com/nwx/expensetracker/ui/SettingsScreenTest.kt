@@ -8,6 +8,8 @@ import androidx.activity.result.ActivityResultRegistry
 import androidx.activity.result.ActivityResultRegistryOwner
 import androidx.activity.result.contract.ActivityResultContract
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
@@ -15,6 +17,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
 import androidx.core.app.ActivityOptionsCompat
 import com.nwx.expensetracker.data.Expense
 import com.nwx.expensetracker.data.FakeDocuments
@@ -152,12 +155,42 @@ class SettingsScreenTest {
         waitForToast("นำเข้า 1 รายการใหม่ · อ่านไม่ได้ 1 แถว")
     }
 
+    private fun openBudget(shown: String) {
+        rule.waitUntil(5_000) { isShown(shown) }
+        rule.onNodeWithText("งบประมาณต่อเดือน").performScrollTo().performClick()
+    }
+
+    private val budgetField get() = rule.onNodeWithText("฿ ", substring = true)
+
     @Test
-    fun theBudgetFieldKeepsWhatIsBeingTyped() {
-        rule.onNodeWithText("฿ ", substring = true).performTextInput("12000")
+    fun theBudgetKeepsWhatIsBeingTypedUntilItIsSaved() {
+        openBudget(shown = "ยังไม่ได้ตั้ง")
+        budgetField.performTextInput("12000")
         restoration.emulateSavedInstanceStateRestore()
         rule.waitForIdle()
-        rule.onNodeWithText("12000", substring = true).assertExists()
+        assertEquals(0, repo.monthlyBudget)
+        budgetField.assertTextContains("12000")
+
+        rule.onNodeWithText("บันทึก").performClick()
+        waitForToast("ตั้งงบ ฿12,000/เดือน แล้ว")
+        assertEquals(1_200_000, repo.monthlyBudget)
+        openBudget(shown = "฿12,000 ต่อเดือน")
+        budgetField.assertTextContains("12000")
+    }
+
+    /** Only an empty field turns the budget off. */
+    @Test
+    fun aTypoDoesNotTurnTheBudgetOff() {
+        repo.monthlyBudget = 500_000
+        openBudget(shown = "฿5,000 ต่อเดือน")
+        budgetField.performTextReplacement(".")
+        rule.onNodeWithText("จำนวนเงินไม่ถูกต้อง", substring = true).assertExists()
+        rule.onNodeWithText("บันทึก").assertIsNotEnabled()
+
+        rule.onNodeWithText("จำนวนเงินไม่ถูกต้อง", substring = true).performTextReplacement("")
+        rule.onNodeWithText("บันทึก").performClick()
+        waitForToast("ปิดการใช้งบประมาณแล้ว")
+        assertEquals(0, repo.monthlyBudget)
     }
 
     private companion object {

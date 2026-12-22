@@ -28,12 +28,12 @@ import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -41,6 +41,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
@@ -57,17 +59,13 @@ import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.DateRangePicker
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
+import androidx.compose.material3.ListItemShapes
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
-import androidx.compose.material3.SmallFloatingActionButton
+import androidx.compose.material3.SegmentedListItem
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -78,7 +76,6 @@ import androidx.compose.material3.SwipeToDismissBoxState
 import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.rememberDateRangePickerState
 import androidx.compose.runtime.Composable
@@ -96,19 +93,21 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -128,9 +127,9 @@ import com.nwx.expensetracker.data.categoryOf
 import com.nwx.expensetracker.data.toLocalDateTime
 import com.nwx.expensetracker.data.toUtcMillis
 import com.nwx.expensetracker.data.utcToLocalDate
-import kotlinx.coroutines.launch
 import java.time.LocalDate
 import kotlin.math.abs
+import kotlinx.coroutines.launch
 
 /** The daily budget card's data: the current or just-finished plan, and which card the user closed. */
 private class PlanCardData(val status: PlanStatus?, val dismissed: Long)
@@ -187,19 +186,18 @@ fun DashboardScreen(
         }
     }
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text("รายจ่ายของฉัน", fontWeight = FontWeight.Bold) },
-                actions = {
-                    IconButton(onClick = onSettings) { Icon(Icons.Filled.Settings, contentDescription = "ตั้งค่า") }
-                },
-            )
+    AppScreen(
+        title = "รายจ่ายของฉัน",
+        onBack = null,
+        scrolled = { listState.canScrollBackward },
+        actions = {
+            IconButton(onClick = onSettings) { Icon(Icons.Filled.Settings, contentDescription = "ตั้งค่า") }
         },
         snackbarHost = { SnackbarHost(snackbar) },
         floatingActionButton = {
-            Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                SmallFloatingActionButton(
+            // Side by side, so that they cover as little of the list as they can.
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                FloatingActionButton(
                     onClick = onSlip,
                     containerColor = MaterialTheme.colorScheme.secondaryContainer,
                 ) { Icon(ReceiptIcon, contentDescription = "บันทึกจากรูปสลิป") }
@@ -213,18 +211,17 @@ fun DashboardScreen(
                 )
             }
         },
-    ) { padding ->
+    ) { bars ->
         // No list before there is something in it: an empty one would forget how far it was scrolled.
         val d = data
         if (d == null) {
-            Loading(Modifier.padding(padding))
-            return@Scaffold
+            Loading(Modifier.padding(bars))
+            return@AppScreen
         }
         LazyColumn(
             state = listState,
             modifier = Modifier
                 .fillMaxSize()
-                .padding(padding)
                 // Swipe left/right anywhere (except on a transaction row) to change period.
                 .pointerInput(period) {
                     val threshold = 72.dp.toPx()
@@ -243,13 +240,12 @@ fun DashboardScreen(
                         dragX += amount
                     }
                 },
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 100.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            contentPadding = contentPadding(bars, top = 4.dp, bottom = 96.dp), // clear of the floating buttons
         ) {
             // The plan card shares the first item with the period selector: a card that loads in as
             // an item of its own above the first one would be put above the visible part of the list.
             item(key = "type") {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(CARD_GAP)) {
                     planCard?.let { card ->
                         PlanCardSlot(
                             card = card,
@@ -258,24 +254,27 @@ fun DashboardScreen(
                             onDismiss = { id -> repo.planCardDismissed = id },
                         )
                     }
-                    PeriodTypeSelector(period.type) { type ->
+                    ChoiceButtons(PeriodType.entries, period.type, PeriodType::label, onSelect = { type ->
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         onPeriodChange(
                             if (type == PeriodType.RANGE) Period(type, period.start, period.end)
                             else Period.of(type, period.anchor())
                         )
-                    }
+                    })
                 }
             }
             item(key = "nav") {
                 Box(
-                    Modifier.graphicsLayer {
-                        translationX = dragX * 0.4f
-                        alpha = 1f - (abs(dragX) / 500f).coerceAtMost(0.5f)
-                    }
+                    Modifier
+                        .padding(vertical = 4.dp)
+                        .graphicsLayer {
+                            translationX = dragX * 0.4f
+                            alpha = 1f - (abs(dragX) / 500f).coerceAtMost(0.5f)
+                        }
                 ) {
                     PeriodNavigator(
                         period = period,
+                        today = today,
                         onShift = shift,
                         onPick = { showPicker = true },
                         onToday = { onPeriodChange(Period.of(period.type, LocalDate.now())) },
@@ -288,14 +287,22 @@ fun DashboardScreen(
             }
             if (d.total > 0) {
                 item(key = "bars") {
-                    Box(Modifier.animateItem()) {
+                    Box(
+                        Modifier
+                            .animateItem()
+                            .padding(top = CARD_GAP)
+                    ) {
                         Appear(delayMillis = 100) {
                             SectionCard(title = barTitle(period)) { BarChart(d.bars) }
                         }
                     }
                 }
                 item(key = "categories") {
-                    Box(Modifier.animateItem()) {
+                    Box(
+                        Modifier
+                            .animateItem()
+                            .padding(top = CARD_GAP)
+                    ) {
                         Appear(delayMillis = 200) {
                             CategoryCard(d, filterCategory) { id ->
                                 filterCategory = if (filterCategory == id) null else id
@@ -342,31 +349,17 @@ private fun PlanCardSlot(card: PlanCardData, onOpen: () -> Unit, onNewPlan: () -
     }
 }
 
+private val CARD_GAP = 12.dp
+
 private fun barTitle(p: Period) = when {
     p.type == PeriodType.DAY -> "รายจ่ายตามช่วงเวลาของวัน"
     p.days <= 62 -> "รายจ่ายรายวัน"
     else -> "รายจ่ายรายเดือน"
 }
 
-@Composable
-private fun PeriodTypeSelector(selected: PeriodType, onSelect: (PeriodType) -> Unit) {
-    val types = PeriodType.entries
-    SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-        types.forEachIndexed { i, type ->
-            SegmentedButton(
-                selected = type == selected,
-                onClick = { onSelect(type) },
-                shape = SegmentedButtonDefaults.itemShape(i, types.size),
-                icon = {},
-            ) { Text(type.label, maxLines = 1, style = MaterialTheme.typography.labelMedium) }
-        }
-    }
-}
-
 @OptIn(ExperimentalAnimationApi::class)
 @Composable
-private fun PeriodNavigator(period: Period, onShift: (Int) -> Unit, onPick: () -> Unit, onToday: () -> Unit) {
-    val today = LocalDate.now()
+private fun PeriodNavigator(period: Period, today: LocalDate, onShift: (Int) -> Unit, onPick: () -> Unit, onToday: () -> Unit) {
     Column {
         Row(verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = { onShift(-1) }) {
@@ -375,8 +368,9 @@ private fun PeriodNavigator(period: Period, onShift: (Int) -> Unit, onPick: () -
             Row(
                 modifier = Modifier
                     .weight(1f)
-                    .clickable(onClick = onPick)
-                    .padding(vertical = 8.dp),
+                    .clip(CircleShape)
+                    .clickable(onClickLabel = "เลือกช่วงเวลา", role = Role.Button, onClick = onPick)
+                    .heightIn(min = 48.dp),
                 horizontalArrangement = Arrangement.Center,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -420,23 +414,6 @@ private fun PeriodNavigator(period: Period, onShift: (Int) -> Unit, onPick: () -
                     }
                 )
             }
-        }
-    }
-}
-
-@Composable
-internal fun SectionCard(title: String?, content: @Composable () -> Unit) {
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
-    ) {
-        Column(Modifier.padding(16.dp)) {
-            if (title != null) {
-                Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                Spacer(Modifier.height(10.dp))
-            }
-            content()
         }
     }
 }
@@ -545,24 +522,11 @@ private fun SummaryCard(d: DashboardData, period: Period) {
                     val budgetName = if (period.type == PeriodType.YEAR) "งบทั้งปี" else "งบเดือนนี้"
                     val ratio = d.total.toFloat() / budget
                     val over = d.total > budget
-                    val animRatio by animateFloatAsState(
-                        targetValue = ratio.coerceIn(0f, 1f),
-                        animationSpec = tween(1000, easing = FastOutSlowInEasing),
-                        label = "budget",
-                    )
                     val barColor by animateColorAsState(
                         if (over) Color(0xFFFFCDD2) else onHero,
                         label = "budgetColor",
                     )
-                    LinearProgressIndicator(
-                        progress = { animRatio },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(10.dp),
-                        color = barColor,
-                        trackColor = onHero.copy(alpha = 0.25f),
-                        strokeCap = StrokeCap.Round,
-                    )
+                    Meter(ratio, color = barColor, track = onHero.copy(alpha = 0.25f), height = 10.dp)
                     Spacer(Modifier.height(6.dp))
                     Text(
                         if (over) "เกิน$budgetName ${Money.format(d.total - budget)} ($budgetName ${Money.format(budget)})"
@@ -675,14 +639,6 @@ private fun CategoryCard(d: DashboardData, selected: Long?, onSelect: (Long) -> 
 @Composable
 private fun CategoryRow(ct: CategoryTotal, total: Long, selected: Boolean, index: Int, onClick: () -> Unit) {
     val share = if (total > 0) ct.total.toFloat() / total else 0f
-    // Bars fill from 0 shortly after the card appears, one after another.
-    var started by rememberSaveable { mutableStateOf(false) }
-    LaunchedEffect(Unit) { started = true }
-    val animShare by animateFloatAsState(
-        targetValue = if (started) share else 0f,
-        animationSpec = tween(900, delayMillis = 250 + index * 80, easing = FastOutSlowInEasing),
-        label = "share",
-    )
     val bg by animateColorAsState(
         if (selected) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent,
         label = "rowBg",
@@ -695,8 +651,9 @@ private fun CategoryRow(ct: CategoryTotal, total: Long, selected: Boolean, index
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .background(bg, RoundedCornerShape(12.dp))
-            .clickable(onClick = onClick)
+            .clip(RoundedCornerShape(12.dp))
+            .background(bg)
+            .selectable(selected = selected, role = Role.Button, onClick = onClick)
             .padding(horizontal = 4.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -716,14 +673,14 @@ private fun CategoryRow(ct: CategoryTotal, total: Long, selected: Boolean, index
             }
             Spacer(Modifier.height(4.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
-                LinearProgressIndicator(
-                    progress = { animShare },
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(6.dp),
+                // The bars fill one after another, shortly after the card appears.
+                Meter(
+                    share,
                     color = Color(ct.category.color),
-                    trackColor = MaterialTheme.colorScheme.surfaceVariant,
-                    strokeCap = StrokeCap.Round,
+                    track = MaterialTheme.colorScheme.surfaceVariant,
+                    modifier = Modifier.weight(1f),
+                    height = 6.dp,
+                    delayMillis = 250 + index * 80,
                 )
                 Text(
                     "  ${(share * 100).toInt()}% · ${ct.count} ครั้ง",
@@ -749,7 +706,7 @@ private fun LazyListScope.transactionList(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
                 .animateItem()
-                .padding(top = 8.dp),
+                .padding(top = 24.dp),
         ) {
             Column(Modifier.weight(1f)) {
                 Text(
@@ -757,6 +714,7 @@ private fun LazyListScope.transactionList(
                     else "รายการ: ${categoryOf(filter, d.categories).name}",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.semantics { heading() },
                 )
                 if (list.isNotEmpty()) {
                     Text(
@@ -782,7 +740,8 @@ private fun LazyListScope.transactionList(
             Row(
                 Modifier
                     .animateItem()
-                    .padding(top = 4.dp)
+                    .padding(start = 4.dp, end = 4.dp, top = 16.dp, bottom = 8.dp)
+                    .semantics(mergeDescendants = true) { heading() }
             ) {
                 Text(
                     ThaiDate.relative(day),
@@ -797,15 +756,19 @@ private fun LazyListScope.transactionList(
                 )
             }
         }
-        dayItems.forEach { e ->
+        dayItems.forEachIndexed { i, e ->
             val stagger = rowIndex.coerceAtMost(8) * 50
             rowIndex++
             item(key = e.id) {
                 // Rows make an entrance with the screen or a new period; one that is scrolled to is just there.
                 val scrolledTo = remember { Snapshot.withoutReadObservation { listState.isScrollInProgress } }
-                Box(Modifier.animateItem()) {
+                Box(
+                    Modifier
+                        .animateItem()
+                        .padding(top = if (i == 0) 0.dp else ListItemDefaults.SegmentedGap)
+                ) {
                     Appear(delayMillis = stagger, enabled = !scrolledTo) {
-                        SwipeableExpenseRow(e, d, onEdit, onDelete)
+                        SwipeableExpenseRow(e, d, ListItemDefaults.segmentedShapes(i, dayItems.size), onEdit, onDelete)
                     }
                 }
             }
@@ -847,6 +810,7 @@ private fun EmptyState(modifier: Modifier = Modifier) {
 private fun SwipeableExpenseRow(
     e: Expense,
     d: DashboardData,
+    shapes: ListItemShapes,
     onEdit: (Long) -> Unit,
     onDelete: (Expense, onFailed: () -> Unit) -> Unit,
 ) {
@@ -866,6 +830,9 @@ private fun SwipeableExpenseRow(
         enableDismissFromStartToEnd = false,
         onDismiss = onDismiss,
         backgroundContent = {
+            // Nothing behind a row that isn't being swiped: it would show at the corners of a pressed one.
+            val swiped by remember(state) { derivedStateOf { state.dismissDirection != SwipeToDismissBoxValue.Settled } }
+            if (!swiped) return@SwipeToDismissBox
             val armed = state.targetValue == SwipeToDismissBoxValue.EndToStart
             val bg by animateColorAsState(
                 if (armed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.errorContainer,
@@ -879,7 +846,7 @@ private fun SwipeableExpenseRow(
             Box(
                 Modifier
                     .fillMaxSize()
-                    .background(bg, RoundedCornerShape(12.dp))
+                    .background(bg, shapes.shape)
                     .padding(horizontal = 24.dp),
                 contentAlignment = Alignment.CenterEnd,
             ) {
@@ -895,6 +862,7 @@ private fun SwipeableExpenseRow(
         ExpenseRow(
             e,
             d,
+            shapes,
             onEdit,
             // A screen reader can't swipe the row; it offers this instead.
             Modifier.semantics {
@@ -905,13 +873,13 @@ private fun SwipeableExpenseRow(
 }
 
 @Composable
-private fun ExpenseRow(e: Expense, d: DashboardData, onEdit: (Long) -> Unit, modifier: Modifier = Modifier) {
+private fun ExpenseRow(e: Expense, d: DashboardData, shapes: ListItemShapes, onEdit: (Long) -> Unit, modifier: Modifier = Modifier) {
     val cat = categoryOf(e.categoryId, d.categories)
-    ListItem(
+    SegmentedListItem(
         onClick = { onEdit(e.id) },
+        shapes = shapes,
         modifier = modifier.fillMaxWidth(),
-        shapes = ListItemDefaults.shapes(shape = RoundedCornerShape(12.dp)),
-        colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+        colors = ListItemDefaults.segmentedColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
         verticalAlignment = Alignment.CenterVertically,
         leadingContent = { CategoryBadge(cat) },
         supportingContent = {

@@ -1,6 +1,5 @@
 package com.nwx.expensetracker.ui
 
-import android.os.Build
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.AnimationSpec
 import androidx.compose.animation.core.AnimationVector1D
@@ -12,7 +11,6 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -23,10 +21,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.dynamicDarkColorScheme
-import androidx.compose.material3.dynamicLightColorScheme
-import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -47,8 +41,9 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
@@ -56,58 +51,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.nwx.expensetracker.data.Bar
 import com.nwx.expensetracker.data.Category
 import com.nwx.expensetracker.data.Money
-import kotlinx.coroutines.delay
 import kotlin.math.atan2
 import kotlin.math.min
 import kotlin.math.roundToLong
 import kotlin.math.sqrt
-
-private val LightColors = lightColorScheme(
-    primary = Color(0xFF2E7D32),
-    onPrimary = Color.White,
-    primaryContainer = Color(0xFFB9F0B8),
-    onPrimaryContainer = Color(0xFF002204),
-    secondaryContainer = Color(0xFFD5E8D0),
-    onSecondaryContainer = Color(0xFF101F10),
-    tertiary = Color(0xFF00796B),
-    surface = Color(0xFFF8FBF4),
-    background = Color(0xFFF8FBF4),
-    surfaceContainerLow = Color(0xFFF1F5EE),
-    surfaceContainer = Color(0xFFECF0E8),
-    surfaceContainerHigh = Color(0xFFE6EAE2),
-)
-
-private val DarkColors = darkColorScheme(
-    primary = Color(0xFF9DD49D),
-    onPrimary = Color(0xFF00390C),
-    primaryContainer = Color(0xFF145218),
-    onPrimaryContainer = Color(0xFFB9F0B8),
-    secondaryContainer = Color(0xFF3A4B39),
-    onSecondaryContainer = Color(0xFFD5E8D0),
-    tertiary = Color(0xFF80CBC4),
-    surface = Color(0xFF111410),
-    background = Color(0xFF111410),
-    surfaceContainerLow = Color(0xFF191D18),
-    surfaceContainer = Color(0xFF1D211C),
-    surfaceContainerHigh = Color(0xFF282B26),
-)
-
-@Composable
-fun AppTheme(content: @Composable () -> Unit) {
-    val dark = isSystemInDarkTheme()
-    val context = LocalContext.current
-    val colors = when {
-        Build.VERSION.SDK_INT >= Build.VERSION_CODES.S ->
-            if (dark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
-        dark -> DarkColors
-        else -> LightColors
-    }
-    MaterialTheme(colorScheme = colors, content = content)
-}
+import kotlinx.coroutines.delay
 
 /** Ease-out with a small overshoot, so bars "pop" into place. */
 private val BackOut = Easing { x ->
@@ -119,14 +70,20 @@ private val BackOut = Easing { x ->
 
 /** Colored circle with the category emoji. */
 @Composable
-fun CategoryBadge(category: Category, size: Dp = 40.dp) {
+fun CategoryBadge(category: Category, size: Dp = 40.dp) =
+    EmojiBadge(category.emoji, Color(category.color).copy(alpha = 0.22f), size)
+
+/** An emoji in a circle, as large as the circle allows: it doesn't grow with the phone's text size. For the eye only. */
+@Composable
+internal fun EmojiBadge(emoji: String, color: Color, size: Dp = 40.dp) {
     Box(
         modifier = Modifier
             .size(size)
-            .background(Color(category.color).copy(alpha = 0.22f), CircleShape),
+            .background(color, CircleShape)
+            .clearAndSetSemantics {},
         contentAlignment = Alignment.Center,
     ) {
-        Text(category.emoji, fontSize = (size.value * 0.5f).sp)
+        Text(emoji, fontSize = with(LocalDensity.current) { (size * 0.5f).toSp() })
     }
 }
 

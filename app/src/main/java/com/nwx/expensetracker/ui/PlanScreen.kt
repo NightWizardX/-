@@ -2,15 +2,14 @@ package com.nwx.expensetracker.ui
 
 import android.widget.Toast
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -27,7 +26,6 @@ import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckCircle
@@ -49,15 +47,12 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SelectableDates
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -73,7 +68,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -95,11 +89,11 @@ import com.nwx.expensetracker.data.toLocalDateTime
 import com.nwx.expensetracker.data.toMillis
 import com.nwx.expensetracker.data.toUtcMillis
 import com.nwx.expensetracker.data.utcToLocalDate
-import kotlinx.coroutines.launch
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.LocalTime
 import kotlin.math.abs
+import kotlinx.coroutines.launch
 
 /** "25 พ.ย. – 24 ธ.ค. 69"; both years when the period runs into the next year. */
 internal fun planRange(start: LocalDate, end: LocalDate): String =
@@ -165,11 +159,6 @@ internal fun TodayBudgetCard(status: PlanStatus, onClick: (() -> Unit)? = null) 
         day.spent > 0 -> 1f
         else -> 0f
     }
-    val animRatio by animateFloatAsState(
-        targetValue = ratio.coerceIn(0f, 1f),
-        animationSpec = tween(1000, easing = FastOutSlowInEasing),
-        label = "todayRatio",
-    )
     // Green (the card's own color) → yellow from 80% of the limit → red once over it.
     val barColor by animateColorAsState(
         when {
@@ -215,15 +204,7 @@ internal fun TodayBudgetCard(status: PlanStatus, onClick: (() -> Unit)? = null) 
                     color = onHero.copy(alpha = 0.9f),
                 )
                 Spacer(Modifier.height(10.dp))
-                LinearProgressIndicator(
-                    progress = { animRatio },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(10.dp),
-                    color = barColor,
-                    trackColor = onHero.copy(alpha = 0.25f),
-                    strokeCap = StrokeCap.Round,
-                )
+                Meter(ratio, color = barColor, track = onHero.copy(alpha = 0.25f), height = 10.dp)
                 Spacer(Modifier.height(10.dp))
                 Box(
                     Modifier
@@ -356,50 +337,49 @@ fun PlanScreen(
     var addingIncome by rememberSaveable { mutableStateOf(false) }
     var deletingIncome by remember { mutableStateOf<Income?>(null) }
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text("แผนเก็บเงิน") },
-                navigationIcon = {
-                    IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "กลับ") }
-                },
-                actions = {
-                    val s = data?.status
-                    if (s != null) {
-                        IconButton(onClick = { onEdit(s.plan.id) }) { Icon(Icons.Filled.Edit, contentDescription = "แก้ไขแผน") }
-                        Box {
-                            IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, contentDescription = "เพิ่มเติม") }
-                            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                                DropdownMenuItem(
-                                    text = { Text("เริ่มรอบใหม่วันนี้") },
-                                    onClick = {
-                                        menu = false
-                                        onNewPlan()
-                                    },
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("ลบแผนนี้") },
-                                    onClick = {
-                                        menu = false
-                                        confirmDelete = true
-                                    },
-                                )
-                            }
-                        }
+    val scroll = rememberScrollState()
+
+    AppScreen(
+        title = "แผนเก็บเงิน",
+        onBack = onBack,
+        scrolled = { scroll.canScrollBackward },
+        actions = {
+            val s = data?.status
+            if (s != null) {
+                IconButton(onClick = { onEdit(s.plan.id) }) { Icon(Icons.Filled.Edit, contentDescription = "แก้ไขแผน") }
+                Box {
+                    IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, contentDescription = "เพิ่มเติม") }
+                    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                        DropdownMenuItem(
+                            text = { Text("เริ่มรอบใหม่วันนี้") },
+                            onClick = {
+                                menu = false
+                                onNewPlan()
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("ลบแผนนี้") },
+                            onClick = {
+                                menu = false
+                                confirmDelete = true
+                            },
+                        )
                     }
-                },
-            )
+                }
+            }
         },
-    ) { padding ->
+    ) { bars ->
         val d = data
         when {
-            d == null -> Loading(Modifier.padding(padding))
-            d.status == null -> NoPlanYet(Modifier.padding(padding), onNewPlan)
+            d == null -> Loading(Modifier.padding(bars))
+            d.status == null -> NoPlanYet(Modifier.padding(bars), onNewPlan)
+            // Laid out only once there is something in it: until then it would forget how far it was scrolled.
             else -> PlanDetails(
                 data = d,
                 status = d.status,
                 today = today,
-                modifier = Modifier.padding(padding),
+                scroll = scroll,
+                padding = contentPadding(bars, top = 4.dp),
                 onNewPlan = onNewPlan,
                 onEdit = { onEdit(d.status.plan.id) },
                 onAddIncome = { addingIncome = true },
@@ -495,7 +475,8 @@ private fun PlanDetails(
     data: PlanScreenData,
     status: PlanStatus,
     today: LocalDate,
-    modifier: Modifier,
+    scroll: ScrollState,
+    padding: PaddingValues,
     onNewPlan: () -> Unit,
     onEdit: () -> Unit,
     onAddIncome: () -> Unit,
@@ -505,10 +486,10 @@ private fun PlanDetails(
     val plan = status.plan
     val day = status.today
     Column(
-        modifier
+        Modifier
             .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 24.dp),
+            .verticalScroll(scroll)
+            .padding(padding),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Column {

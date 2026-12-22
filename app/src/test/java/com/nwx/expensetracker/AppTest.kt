@@ -242,7 +242,7 @@ class AppTest {
         lock.setPin(PIN)
         start()
         openSettings()
-        rule.onNodeWithText("ตั้งค่าความปลอดภัย").performScrollTo().performClick()
+        rule.onNodeWithText(SECURITY).performScrollTo().performClick()
         waitFor("เปลี่ยน PIN")
         rule.onNodeWithText("เปลี่ยน PIN").performClick()
         waitFor("ใส่ PIN ปัจจุบันก่อนเปลี่ยน")
@@ -259,7 +259,7 @@ class AppTest {
     fun theFirstPinCanStillBeSetAfterLeavingTheApp() {
         start()
         openSettings()
-        rule.onNodeWithText("ตั้งค่าความปลอดภัย").performScrollTo().performClick()
+        rule.onNodeWithText(SECURITY).performScrollTo().performClick()
         waitFor("ตั้ง PIN และเปิดล็อก")
         rule.onNodeWithText("ตั้ง PIN และเปิดล็อก").performClick()
         waitFor("ตั้ง PIN สำหรับเปิดแอป")
@@ -317,7 +317,7 @@ class AppTest {
 
     private companion object {
         const val DASHBOARD = "รายจ่ายของฉัน"
-        const val SECURITY = "ล็อกแอปและความปลอดภัย"
+        const val SECURITY = "ล็อกแอปและความปลอดภัย" // one of the settings, and the title of its screen
         const val ADD = "บันทึกรายจ่าย"
         const val NOTE = "บันทึกช่วยจำ (ไม่บังคับ)"
         const val LOCKED = "ล็อกอยู่"

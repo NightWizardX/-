@@ -15,13 +15,10 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -32,7 +29,6 @@ import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material3.AlertDialog
@@ -43,15 +39,14 @@ import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TimePicker
-import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
@@ -70,6 +65,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -95,13 +92,13 @@ import com.nwx.expensetracker.data.toLocalDateTime
 import com.nwx.expensetracker.data.toMillis
 import com.nwx.expensetracker.data.toUtcMillis
 import com.nwx.expensetracker.data.utcToLocalDate
+import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.LocalTime
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import java.time.LocalDate
-import java.time.LocalDateTime
-import java.time.LocalTime
 
 private val LocalDateTimeSaver = Saver<LocalDateTime, String>(
     save = { it.toString() },
@@ -345,43 +342,37 @@ fun EditExpenseScreen(
         }
     }
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text(if (isNew) "บันทึกรายจ่าย" else "แก้ไขรายจ่าย") },
-                navigationIcon = {
-                    IconButton(onClick = onDone) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "กลับ")
-                    }
-                },
-                actions = {
-                    if (!isNew) {
-                        IconButton(onClick = { confirmDelete = true }) {
-                            Icon(Icons.Filled.Delete, contentDescription = "ลบ")
-                        }
-                    }
-                },
-            )
+    val scroll = rememberScrollState()
+
+    AppScreen(
+        title = if (isNew) "บันทึกรายจ่าย" else "แก้ไขรายจ่าย",
+        onBack = onDone,
+        scrolled = { scroll.canScrollBackward },
+        actions = {
+            if (!isNew) {
+                IconButton(onClick = { confirmDelete = true }) {
+                    Icon(Icons.Filled.Delete, contentDescription = "ลบ")
+                }
+            }
         },
         bottomBar = {
-            Button(
-                onClick = { save() },
-                enabled = loaded && !saving && reading == null,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .navigationBarsPadding()
-                    .imePadding()
-                    .padding(16.dp)
-                    .height(56.dp),
-            ) { Text("บันทึก", style = MaterialTheme.typography.titleMedium) }
+            BottomBar {
+                Button(
+                    onClick = { save() },
+                    enabled = loaded && !saving && reading == null,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(56.dp),
+                ) { Text("บันทึก", style = MaterialTheme.typography.titleMedium) }
+            }
         },
     ) { padding ->
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp),
+                .verticalScroll(scroll)
+                .padding(horizontal = sideMargin()),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             if (isNew) {
@@ -428,7 +419,7 @@ fun EditExpenseScreen(
                 )
             }
 
-            Text("หมวดหมู่", style = MaterialTheme.typography.titleSmall)
+            FormHeading("หมวดหมู่")
             val choosable = categories?.filter { !it.hidden || it.id == categoryId }
             if (choosable?.isEmpty() == true) {
                 Text(
@@ -452,7 +443,7 @@ fun EditExpenseScreen(
 
             val choices = budget
             if (choices != null && (choices.hasPlan || billId != null || excluded)) {
-                Text("งบรายวัน", style = MaterialTheme.typography.titleSmall)
+                FormHeading("งบรายวัน")
                 // The plan's bills, and the bill this already pays if that one isn't in the plan.
                 val bills = choices.planBills + choices.allBills.filter { b -> b.id == billId && choices.planBills.none { it.id == b.id } }
                 Column {
@@ -508,22 +499,25 @@ fun EditExpenseScreen(
                 modifier = Modifier.fillMaxWidth(),
             )
 
-            Text("วันและเวลา", style = MaterialTheme.typography.titleSmall)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                AssistChip(
+            FormHeading("วันและเวลา")
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                val yesterday = today.minusDays(1)
+                FilterChip(selected = expenseDate == today, onClick = { dateTime = dateTime.with(today) }, label = { Text("วันนี้") })
+                FilterChip(selected = expenseDate == yesterday, onClick = { dateTime = dateTime.with(yesterday) }, label = { Text("เมื่อวาน") })
+                val other = expenseDate != today && expenseDate != yesterday
+                FilterChip(
+                    selected = other,
                     onClick = { showDate = true },
-                    label = { Text(ThaiDate.relative(dateTime.toLocalDate())) },
-                    leadingIcon = { Icon(Icons.Filled.DateRange, contentDescription = null) },
+                    label = { Text(if (other) ThaiDate.short(expenseDate) else "เลือกวัน") },
+                    leadingIcon = { Icon(Icons.Filled.DateRange, contentDescription = null, modifier = Modifier.size(FilterChipDefaults.IconSize)) },
                 )
                 AssistChip(
                     onClick = { showTime = true },
-                    label = { Text("${dateTime.format(TIME_FORMAT)} น.") },
+                    label = { Text("เวลา ${dateTime.format(TIME_FORMAT)} น.") },
                 )
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                val today = LocalDate.now()
-                TextButton(onClick = { dateTime = dateTime.with(today) }) { Text("วันนี้") }
-                TextButton(onClick = { dateTime = dateTime.with(today.minusDays(1)) }) { Text("เมื่อวาน") }
             }
             Spacer(Modifier.height(8.dp))
         }
@@ -582,6 +576,10 @@ fun EditExpenseScreen(
         )
     }
 }
+
+@Composable
+private fun FormHeading(text: String) =
+    Text(text, style = MaterialTheme.typography.titleSmall, modifier = Modifier.semantics { heading() })
 
 /** The line under the amount: how this entry changes today's budget. Second: whether it is a warning. */
 private fun impactMessage(impact: BudgetImpact): Pair<String, Boolean>? {

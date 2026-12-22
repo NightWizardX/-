@@ -1,32 +1,21 @@
 package com.nwx.expensetracker.ui
 
+import android.content.Context
 import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.InputTransformation
 import androidx.compose.foundation.text.input.TextFieldLineLimits
@@ -37,38 +26,19 @@ import androidx.compose.foundation.text.input.maxLengthReject
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Check
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FloatingActionButton
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.ListItem
-import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedSecureTextField
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -76,37 +46,36 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.nwx.expensetracker.AppScope
+import com.nwx.expensetracker.R
 import com.nwx.expensetracker.data.Backup
 import com.nwx.expensetracker.data.BackupContentException
 import com.nwx.expensetracker.data.BackupCrypto
-import com.nwx.expensetracker.data.CATEGORY_COLORS
-import com.nwx.expensetracker.data.Category
 import com.nwx.expensetracker.data.CsvImport
 import com.nwx.expensetracker.data.Documents
-import com.nwx.expensetracker.data.MAX_CATEGORY_NAME_LENGTH
-import com.nwx.expensetracker.data.MAX_EMOJI_LENGTH
 import com.nwx.expensetracker.data.Money
 import com.nwx.expensetracker.data.Repository
 import com.nwx.expensetracker.data.TIME_FORMAT
 import com.nwx.expensetracker.data.ThaiDate
 import com.nwx.expensetracker.data.TooLargeException
 import com.nwx.expensetracker.security.AppLock
+import java.io.ByteArrayOutputStream
+import java.time.LocalDate
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.ByteArrayOutputStream
-import java.time.LocalDate
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(
     repo: Repository,
@@ -126,17 +95,8 @@ fun SettingsScreen(
     val reauth = rememberReauth(lock)
     val scope = rememberCoroutineScope()
     val savedBudget by rememberData<Long?>(null, version) { repo.monthlyBudget }
+    var editBudget by rememberSaveable { mutableStateOf(false) }
     val budgetField = rememberTextFieldState()
-
-    /** The saved budget that [budgetField] was filled from: filling it again would undo what the user has typed since. */
-    var budgetShown by rememberSaveable { mutableStateOf<Long?>(null) }
-    LaunchedEffect(savedBudget) {
-        val saved = savedBudget
-        if (saved != null && saved != budgetShown) {
-            budgetField.setTextAndPlaceCursorAtEnd(if (saved > 0) Money.input(saved) else "")
-            budgetShown = saved
-        }
-    }
 
     // Saved, not just remembered: the app may lock, or Android may close it, while a file picker is open.
     /** A new, still empty backup file, waiting for its password. */
@@ -197,133 +157,90 @@ fun SettingsScreen(
         }
     }
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text("ตั้งค่า") },
-                navigationIcon = {
-                    IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "กลับ") }
-                },
-            )
-        },
-    ) { padding ->
+    val scroll = rememberScrollState()
+    AppScreen(title = "ตั้งค่า", onBack = onBack, scrolled = { scroll.canScrollBackward }) { bars ->
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(padding)
-                .verticalScroll(rememberScrollState())
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+                .verticalScroll(scroll)
+                .padding(contentPadding(bars)),
+            verticalArrangement = Arrangement.spacedBy(28.dp),
         ) {
-            SettingsCard(
-                "แผนเก็บเงินรายวัน",
-                "บอกเงินที่มี วันเงินเข้า บิล และเป้าเก็บเงิน แอปจะบอกทุกวันว่าใช้ได้อีกเท่าไร",
-            ) {
-                OutlinedButton(onClick = onPlan, modifier = Modifier.fillMaxWidth()) { Text("เปิดแผนเก็บเงิน") }
-            }
-
-            SettingsCard(
-                "งบประมาณต่อเดือน",
-                "แสดงแถบงบในหน้าสรุปรายเดือน และรายปี (งบ × 12) แยกจากแผนเก็บเงิน เว้นว่าง = ไม่ใช้งบ",
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedTextField(
-                        state = budgetField,
-                        inputTransformation = MoneyInput,
-                        lineLimits = TextFieldLineLimits.SingleLine,
-                        prefix = { Text("฿ ") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        modifier = Modifier.weight(1f),
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    IconButton(onClick = {
-                        val budgetText = budgetField.text.toString()
-                        val parsed = Money.parse(budgetText)
-                        // Only an empty field turns the budget off; a typo like "5000.." must not.
-                        if (parsed == null && budgetText.isNotBlank()) {
-                            Toast.makeText(context, "จำนวนเงินไม่ถูกต้อง", Toast.LENGTH_SHORT).show()
-                            return@IconButton
-                        }
-                        val v = parsed ?: 0L
-                        scope.launch {
-                            val message = when {
-                                !trySave { repo.monthlyBudget = v } -> SAVE_FAILED
-                                v > 0 -> "ตั้งงบ ${Money.format(v)}/เดือน แล้ว"
-                                else -> "ปิดการใช้งบประมาณแล้ว"
-                            }
-                            Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
-                        }
-                    }) { Icon(Icons.Filled.Check, contentDescription = "บันทึกงบ") }
+            RowGroup("วางแผนการใช้เงิน") {
+                action("แผนเก็บเงินรายวัน", "ใส่เงินที่มี บิล และเป้าเก็บเงิน แล้วแอปจะบอกทุกวันว่าใช้ได้อีกเท่าไร", "🎯", onClick = onPlan)
+                action(
+                    title = "งบประมาณต่อเดือน",
+                    summary = when (val budget = savedBudget) {
+                        null -> "" // still being read
+                        0L -> "ยังไม่ได้ตั้ง"
+                        else -> "${Money.format(budget)} ต่อเดือน"
+                    },
+                    emoji = "💰",
+                ) {
+                    savedBudget?.let {
+                        budgetField.setTextAndPlaceCursorAtEnd(if (it > 0) Money.input(it) else "")
+                        editBudget = true
+                    }
                 }
+                action("จัดการหมวดหมู่", "เพิ่ม แก้ไข หรือซ่อนหมวดหมู่รายจ่าย", "🏷️", onClick = onCategories)
             }
 
-            SettingsCard("หมวดหมู่", "เพิ่ม แก้ไข หรือซ่อนหมวดหมู่รายจ่าย") {
-                OutlinedButton(onClick = onCategories, modifier = Modifier.fillMaxWidth()) { Text("จัดการหมวดหมู่") }
+            RowGroup("ความปลอดภัย") {
+                action(
+                    title = "ล็อกแอปและความปลอดภัย",
+                    summary = if (lockEnabled) "ล็อกแอปเปิดอยู่" else "ล็อกแอปยังปิดอยู่ ตั้ง PIN ลายนิ้วมือ หรือห้ามจับภาพหน้าจอได้ที่นี่",
+                    emoji = "🔒",
+                    onClick = onSecurity,
+                )
             }
 
-            SettingsCard(
-                "ล็อกแอปและความปลอดภัย",
-                if (lockEnabled) "ล็อกแอปเปิดอยู่" else "ล็อกแอปยังปิดอยู่ ตั้ง PIN และลายนิ้วมือ หรือห้ามจับภาพหน้าจอได้ที่นี่",
-            ) {
-                OutlinedButton(onClick = onSecurity, modifier = Modifier.fillMaxWidth()) { Text("ตั้งค่าความปลอดภัย") }
-            }
-
-            SettingsCard(
+            RowGroup(
                 "ไฟล์สำรองแบบเข้ารหัส",
-                "ข้อมูลอยู่ในเครื่องนี้เท่านั้น และไม่ถูกสำรองขึ้นคลาวด์อัตโนมัติ สร้างไฟล์สำรองเก็บไว้เป็นระยะ " +
-                    "(เช่นใน Google Drive) ไฟล์มีทุกอย่าง ทั้งรายจ่าย แผน บิล เงินเข้า หมวดหมู่ และเข้ารหัสด้วยรหัสผ่านที่คุณตั้ง " +
-                    "ใช้ย้ายไปเครื่องใหม่หรือกู้ข้อมูลได้\n\n" +
-                    (lastBackup?.let { "สร้างไฟล์สำรองล่าสุดเมื่อ ${ThaiDate.long(it)}" } ?: "ยังไม่เคยสร้างไฟล์สำรองในเครื่องนี้"),
+                note = "ข้อมูลอยู่ในเครื่องนี้เท่านั้น และไม่ถูกสำรองขึ้นคลาวด์อัตโนมัติ สร้างไฟล์สำรองเก็บไว้เป็นระยะ " +
+                    "(เช่นใน Google Drive) ไฟล์มีทุกอย่างและเข้ารหัสด้วยรหัสผ่านที่คุณตั้ง ใช้ย้ายไปเครื่องใหม่หรือกู้ข้อมูลได้",
             ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(
-                        onClick = {
-                            reauth("ใส่ PIN ก่อนสร้างไฟล์สำรอง") {
-                                backupLauncher.launchPicker(context, "expenses-${LocalDate.now()}.$BACKUP_EXTENSION")
-                            }
-                        },
-                        modifier = Modifier.weight(1f),
-                    ) { Text("สร้างไฟล์สำรอง") }
-                    OutlinedButton(
-                        onClick = { restoreLauncher.launchPicker(context, arrayOf("*/*")) },
-                        modifier = Modifier.weight(1f),
-                    ) { Text("กู้จากไฟล์สำรอง") }
+                action(
+                    title = "สร้างไฟล์สำรอง",
+                    summary = lastBackup?.let { "สร้างล่าสุดเมื่อ ${ThaiDate.long(it)}" } ?: "ยังไม่เคยสร้างในเครื่องนี้",
+                    emoji = "🔐",
+                ) {
+                    reauth("ใส่ PIN ก่อนสร้างไฟล์สำรอง") {
+                        backupLauncher.launchPicker(context, "expenses-${LocalDate.now()}.$BACKUP_EXTENSION")
+                    }
+                }
+                action("กู้จากไฟล์สำรอง", "แทนที่ข้อมูลในเครื่องนี้ด้วยข้อมูลในไฟล์", "♻️") {
+                    restoreLauncher.launchPicker(context, arrayOf("*/*"))
                 }
             }
 
-            SettingsCard(
-                "ส่งออกเป็น CSV",
-                "สำหรับเปิดใน Excel / Google Sheets มีเฉพาะรายจ่าย และไม่เข้ารหัส ใครได้ไฟล์ไปก็อ่านได้ " +
-                    "นำเข้ากลับมาได้ (รายการซ้ำจะถูกข้าม)",
-            ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(
-                        onClick = { reauth("ใส่ PIN ก่อนส่งออก") { confirmCsv = true } },
-                        modifier = Modifier.weight(1f),
-                    ) { Text("ส่งออก CSV") }
-                    OutlinedButton(
-                        onClick = {
-                            importLauncher.launchPicker(
-                                context,
-                                arrayOf("text/*", "application/csv", "application/vnd.ms-excel", "application/octet-stream"),
-                            )
-                        },
-                        modifier = Modifier.weight(1f),
-                    ) { Text("นำเข้า CSV") }
+            RowGroup("ไฟล์ CSV", note = "ไฟล์ CSV มีเฉพาะรายจ่าย และไม่เข้ารหัส ใครได้ไฟล์ไปก็อ่านได้") {
+                action("ส่งออก CSV", "สำหรับเปิดใน Excel หรือ Google Sheets", "📤") {
+                    reauth("ใส่ PIN ก่อนส่งออก") { confirmCsv = true }
+                }
+                action("นำเข้า CSV", "จากไฟล์ที่ส่งออกไว้ ข้ามรายการที่ซ้ำ", "📥") {
+                    importLauncher.launchPicker(
+                        context,
+                        arrayOf("text/*", "application/csv", "application/vnd.ms-excel", "application/octet-stream"),
+                    )
                 }
             }
 
-            SettingsCard(
-                "ลบข้อมูลทั้งหมด",
-                "ลบทุกอย่างของแอปนี้ออกจากเครื่อง รวมถึงกุญแจเข้ารหัส เช่น ก่อนขายหรือส่งต่อเครื่อง",
-            ) {
-                OutlinedButton(
-                    onClick = { reauth("ใส่ PIN ก่อนลบข้อมูล") { confirmDelete = true } },
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.error),
-                    modifier = Modifier.fillMaxWidth(),
-                ) { Text("ลบข้อมูลทั้งหมด") }
+            RowGroup(title = null) {
+                action(
+                    title = "ลบข้อมูลทั้งหมด",
+                    summary = "ลบทุกอย่างของแอปนี้ออกจากเครื่อง รวมถึงกุญแจเข้ารหัส เช่น ก่อนขายหรือส่งต่อเครื่อง",
+                    emoji = "🗑️",
+                    danger = true,
+                ) { reauth("ใส่ PIN ก่อนลบข้อมูล") { confirmDelete = true } }
             }
+
+            Text(
+                "${stringResource(R.string.app_name)} ${remember { versionName(context) }}",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth(),
+            )
         }
     }
 
@@ -443,6 +360,23 @@ fun SettingsScreen(
             )
         }
 
+        editBudget -> BudgetDialog(
+            field = budgetField,
+            onSave = { budget ->
+                scope.launch {
+                    val saved = trySave { repo.monthlyBudget = budget }
+                    if (saved) editBudget = false
+                    val message = when {
+                        !saved -> SAVE_FAILED
+                        budget > 0 -> "ตั้งงบ ${Money.format(budget)}/เดือน แล้ว"
+                        else -> "ปิดการใช้งบประมาณแล้ว"
+                    }
+                    Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+                }
+            },
+            onDismiss = { editBudget = false },
+        )
+
         confirmCsv -> AlertDialog(
             onDismissRequest = { confirmCsv = false },
             title = { Text("ส่งออกเป็น CSV?") },
@@ -469,6 +403,42 @@ fun SettingsScreen(
             onDismiss = { confirmDelete = false },
         )
     }
+}
+
+private fun versionName(context: Context): String = context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty()
+
+/** [field] is the caller's: the dialog's own state would not outlive the app being locked. */
+@Composable
+private fun BudgetDialog(field: TextFieldState, onSave: (Long) -> Unit, onDismiss: () -> Unit) {
+    // Only an empty field turns the budget off; a typo like "5000.." must not.
+    val budget = moneyOrNothing(field)
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { focus.requestFocus() }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("งบประมาณต่อเดือน") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text("แสดงแถบงบในหน้าสรุปรายเดือน และรายปี (งบ × 12) แยกจากแผนเก็บเงิน เว้นว่าง = ไม่ใช้งบ")
+                OutlinedTextField(
+                    state = field,
+                    inputTransformation = MoneyInput,
+                    lineLimits = TextFieldLineLimits.SingleLine,
+                    prefix = { Text("฿ ") },
+                    isError = budget == null,
+                    supportingText = if (budget == null) { { Text("จำนวนเงินไม่ถูกต้อง") } } else null,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Done),
+                    onKeyboardAction = { budget?.let(onSave) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .focusRequester(focus),
+                )
+            }
+        },
+        confirmButton = { TextButton(enabled = budget != null, onClick = { budget?.let(onSave) }) { Text("บันทึก") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("ยกเลิก") } },
+    )
 }
 
 /** File name extension of encrypted backups. */
@@ -593,186 +563,4 @@ private fun WorkingDialog(message: String) {
             }
         }
     }
-}
-
-@Composable
-internal fun SettingsCard(title: String, subtitle: String, content: @Composable () -> Unit) {
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
-    ) {
-        Column(Modifier.padding(16.dp)) {
-            Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Spacer(Modifier.height(12.dp))
-            content()
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-fun CategoriesScreen(repo: Repository, onBack: () -> Unit) {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val version by repo.changes.collectAsState()
-    val categories by rememberData(emptyList<Category>(), version) { repo.categories() }
-    var editing by remember { mutableStateOf<Category?>(null) }
-
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text("จัดการหมวดหมู่") },
-                navigationIcon = {
-                    IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "กลับ") }
-                },
-            )
-        },
-        floatingActionButton = {
-            FloatingActionButton(onClick = {
-                editing = Category(name = "", emoji = "🏷️", color = CATEGORY_COLORS[categories.size % CATEGORY_COLORS.size])
-            }) { Icon(Icons.Filled.Add, contentDescription = "เพิ่มหมวดหมู่") }
-        },
-    ) { padding ->
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding),
-            contentPadding = PaddingValues(bottom = 88.dp),
-        ) {
-            items(categories, key = { it.id }) { cat ->
-                ListItem(
-                    onClick = { editing = cat },
-                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                    verticalAlignment = Alignment.CenterVertically,
-                    leadingContent = { CategoryBadge(cat) },
-                    supportingContent = listOfNotNull(
-                        "ซ่อนอยู่ – ไม่แสดงตอนบันทึก".takeIf { cat.hidden },
-                        "ค่าใช้จ่ายคงที่".takeIf { cat.fixed },
-                    ).takeIf { it.isNotEmpty() }?.let { lines -> { Text(lines.joinToString(" · ")) } },
-                ) {
-                    Text(cat.name, color = if (cat.hidden) MaterialTheme.colorScheme.onSurfaceVariant else Color.Unspecified)
-                }
-                HorizontalDivider()
-            }
-        }
-    }
-
-    editing?.let { cat ->
-        CategoryDialog(
-            initial = cat,
-            onDismiss = { editing = null },
-            onSave = { updated ->
-                editing = null
-                scope.launch {
-                    if (!trySave { repo.saveCategory(updated) }) Toast.makeText(context, SAVE_FAILED, Toast.LENGTH_LONG).show()
-                }
-            },
-            onDelete = {
-                editing = null
-                scope.launch {
-                    var deleted = false
-                    val message = when {
-                        !trySave { deleted = repo.deleteCategory(cat.id) } -> DELETE_FAILED
-                        deleted -> "ลบหมวด ${cat.name} แล้ว"
-                        else -> "หมวด ${cat.name} มีรายการอยู่ จึงซ่อนไว้แทนการลบ"
-                    }
-                    Toast.makeText(context, message, Toast.LENGTH_LONG).show()
-                }
-            },
-        )
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun CategoryDialog(
-    initial: Category,
-    onDismiss: () -> Unit,
-    onSave: (Category) -> Unit,
-    onDelete: () -> Unit,
-) {
-    val nameField = remember { TextFieldState(initial.name) }
-    val emojiField = remember { TextFieldState(initial.emoji) }
-    var color by remember { mutableIntStateOf(initial.color) }
-    var visible by remember { mutableStateOf(!initial.hidden) }
-    var fixed by remember { mutableStateOf(initial.fixed) }
-    val isNew = initial.id == 0L
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(if (isNew) "เพิ่มหมวดหมู่" else "แก้ไขหมวดหมู่") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedTextField(
-                        state = emojiField,
-                        inputTransformation = atMost(MAX_EMOJI_LENGTH),
-                        lineLimits = TextFieldLineLimits.SingleLine,
-                        label = { Text("อีโมจิ") },
-                        modifier = Modifier.width(90.dp),
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    OutlinedTextField(
-                        state = nameField,
-                        inputTransformation = atMost(MAX_CATEGORY_NAME_LENGTH),
-                        lineLimits = TextFieldLineLimits.SingleLine,
-                        label = { Text("ชื่อหมวด") },
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-                Text("สี", style = MaterialTheme.typography.labelLarge)
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    CATEGORY_COLORS.forEach { c ->
-                        Box(
-                            modifier = Modifier
-                                .size(32.dp)
-                                .background(Color(c), CircleShape)
-                                .then(
-                                    if (c == color) Modifier.border(BorderStroke(3.dp, MaterialTheme.colorScheme.onSurface), CircleShape)
-                                    else Modifier
-                                )
-                                .clickable { color = c },
-                        )
-                    }
-                }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text("ค่าใช้จ่ายคงที่")
-                        Text(
-                            "เช่น ค่าเช่า ค่าน้ำไฟ ไม่นับตอนดูว่าปกติใช้วันละเท่าไร",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    Switch(checked = fixed, onCheckedChange = { fixed = it })
-                }
-                if (!isNew) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("แสดงตอนบันทึกรายจ่าย", modifier = Modifier.weight(1f))
-                        Switch(checked = visible, onCheckedChange = { visible = it })
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            val name = nameField.text.trim().toString()
-            val emoji = emojiField.text.trim().toString()
-            TextButton(
-                enabled = name.isNotEmpty() && emoji.isNotEmpty(),
-                onClick = { onSave(initial.copy(name = name, emoji = emoji, color = color, hidden = !visible, fixed = fixed)) },
-            ) { Text("บันทึก") }
-        },
-        dismissButton = {
-            Row {
-                if (!isNew) {
-                    TextButton(onClick = onDelete) { Text("ลบ", color = MaterialTheme.colorScheme.error) }
-                }
-                TextButton(onClick = onDismiss) { Text("ยกเลิก") }
-            }
-        },
-    )
 }
