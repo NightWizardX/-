@@ -12,6 +12,11 @@ concurrency:
   group: build-${{ github.ref }}
   cancel-in-progress: true
 
+# When Maven Central turns a download away for a moment, Gradle tries three times within three seconds
+# and then says "Plugin … was not found". Eight times take about two minutes.
+env:
+  GRADLE_OPTS: -Dorg.gradle.internal.repository.max.tentatives=8
+
 # Actions are pinned to the commit of their release tag (Dependabot keeps them up to date), so a
 # moved tag can't change what runs here.
 jobs:
