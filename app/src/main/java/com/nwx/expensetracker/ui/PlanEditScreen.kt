@@ -25,8 +25,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.Button
-import androidx.compose.material3.DatePicker
-import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenu
@@ -42,7 +40,6 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -81,8 +78,6 @@ import com.nwx.expensetracker.data.Repository
 import com.nwx.expensetracker.data.ThaiDate
 import com.nwx.expensetracker.data.startMillis
 import com.nwx.expensetracker.data.toLocalDateTime
-import com.nwx.expensetracker.data.toUtcMillis
-import com.nwx.expensetracker.data.utcToLocalDate
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.time.DayOfWeek
@@ -393,7 +388,7 @@ fun PlanEditScreen(repo: Repository, planId: Long?, today: LocalDate, onDone: ()
                 Spacer(Modifier.height(8.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
-                        Text("รอบนี้ ${planRange(start, end)} (${ChronoUnit.DAYS.between(start, end) + 1} วัน)")
+                        Text("รอบนี้ ${ThaiDate.range(start, end)} (${ChronoUnit.DAYS.between(start, end) + 1} วัน)")
                         Text(
                             if (customEnd.isNotEmpty()) "กำหนดวันสุดท้ายเอง" else "ถึงวันก่อนเงินเข้าครั้งหน้า",
                             style = MaterialTheme.typography.bodySmall,
@@ -502,25 +497,17 @@ fun PlanEditScreen(repo: Repository, planId: Long?, today: LocalDate, onDone: ()
     }
 
     if (pickEnd) {
-        val state = rememberDatePickerState(
-            initialSelectedDateMillis = end.toUtcMillis(),
-            selectableDates = DateRangeSelectable(earliestEnd, latestEnd),
-        )
-        DatePickerDialog(
-            onDismissRequest = { pickEnd = false },
-            confirmButton = {
-                TextButton(onClick = {
-                    state.selectedDateMillis?.let { customEnd = it.utcToLocalDate().toString() }
-                    pickEnd = false
-                }) { Text("ตกลง") }
+        DayDialog(
+            day = end,
+            onDismiss = { pickEnd = false },
+            onPicked = {
+                customEnd = it.toString()
+                pickEnd = false
             },
-            dismissButton = { TextButton(onClick = { pickEnd = false }) { Text("ยกเลิก") } },
-        ) {
-            DatePicker(
-                state = state,
-                title = { Text("วันสุดท้ายของรอบ", modifier = Modifier.padding(start = 24.dp, end = 12.dp, top = 16.dp)) },
-            )
-        }
+            title = "วันสุดท้ายของรอบ",
+            from = earliestEnd,
+            to = latestEnd,
+        )
     }
 }
 

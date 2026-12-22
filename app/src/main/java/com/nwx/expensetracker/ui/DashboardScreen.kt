@@ -6,13 +6,8 @@ import androidx.compose.animation.ExperimentalAnimationApi
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -54,9 +49,6 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.DatePicker
-import androidx.compose.material3.DatePickerDialog
-import androidx.compose.material3.DateRangePicker
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.FloatingActionButton
@@ -76,8 +68,6 @@ import androidx.compose.material3.SwipeToDismissBoxState
 import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberDatePickerState
-import androidx.compose.material3.rememberDateRangePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -106,6 +96,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -113,6 +104,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.nwx.expensetracker.data.BarSpan
 import com.nwx.expensetracker.data.CategoryTotal
 import com.nwx.expensetracker.data.DashboardData
 import com.nwx.expensetracker.data.Expense
@@ -125,8 +117,6 @@ import com.nwx.expensetracker.data.TIME_FORMAT
 import com.nwx.expensetracker.data.ThaiDate
 import com.nwx.expensetracker.data.categoryOf
 import com.nwx.expensetracker.data.toLocalDateTime
-import com.nwx.expensetracker.data.toUtcMillis
-import com.nwx.expensetracker.data.utcToLocalDate
 import kotlinx.coroutines.launch
 import java.time.LocalDate
 import kotlin.math.abs
@@ -293,7 +283,9 @@ fun DashboardScreen(
                             .padding(top = CARD_GAP)
                     ) {
                         Appear(delayMillis = 100) {
-                            SectionCard(title = barTitle(period)) { BarChart(d.bars) }
+                            SectionCard(title = barTitle(period.barSpan)) {
+                                BarChart(d.bars, average = d.avgPerBar, per = period.barSpan.label)
+                            }
                         }
                     }
                 }
@@ -351,10 +343,10 @@ private fun PlanCardSlot(card: PlanCardData, onOpen: () -> Unit, onNewPlan: () -
 
 private val CARD_GAP = 12.dp
 
-private fun barTitle(p: Period) = when {
-    p.type == PeriodType.DAY -> "รายจ่ายตามช่วงเวลาของวัน"
-    p.days <= 62 -> "รายจ่ายรายวัน"
-    else -> "รายจ่ายรายเดือน"
+private fun barTitle(span: BarSpan) = when (span) {
+    BarSpan.HOUR -> "รายจ่ายตามช่วงเวลาของวัน"
+    BarSpan.DAY -> "รายจ่ายรายวัน"
+    BarSpan.MONTH -> "รายจ่ายรายเดือน"
 }
 
 @OptIn(ExperimentalAnimationApi::class)
@@ -394,7 +386,8 @@ private fun PeriodNavigator(period: Period, today: LocalDate, onShift: (Int) -> 
                     Text(
                         p.label(),
                         style = MaterialTheme.typography.titleMedium,
-                        maxLines = 1,
+                        textAlign = TextAlign.Center,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
@@ -445,21 +438,19 @@ private fun moodEmoji(d: DashboardData, period: Period): String {
     }
 }
 
-/** Gradient hero card with floating bubbles, a count-up total and an animated budget bar. */
+/** Gradient hero card with a count-up total, an animated budget bar, and bubbles that drift a little whenever [period] changes. */
 @Composable
 private fun SummaryCard(d: DashboardData, period: Period) {
     val cs = MaterialTheme.colorScheme
     val onHero = cs.onPrimary
-    val bubbles = rememberInfiniteTransition(label = "bubbles")
-    val drift by bubbles.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(7000, easing = LinearEasing), RepeatMode.Reverse),
-        label = "drift",
-    )
+    // They come to rest: moving on and on would distract from the numbers and use up the battery.
+    var driftTo by remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(period) { driftTo = 1f - driftTo }
+    val drift by animateFloatAsState(driftTo, tween(4_000), label = "drift")
 
     Card(
-        modifier = Modifier.fillMaxWidth(),
+        // One stop for a screen reader.
+        modifier = Modifier.fillMaxWidth().semantics(mergeDescendants = true) {},
         shape = RoundedCornerShape(24.dp),
         colors = CardDefaults.cardColors(containerColor = Color.Transparent),
     ) {
@@ -468,7 +459,7 @@ private fun SummaryCard(d: DashboardData, period: Period) {
                 .fillMaxWidth()
                 .background(Brush.linearGradient(listOf(cs.primary, cs.tertiary)))
                 .drawBehind {
-                    val bubble = Color.White.copy(alpha = 0.10f)
+                    val bubble = shadeUnder(onHero, 0.08f)
                     drawCircle(
                         bubble,
                         radius = size.height * 0.75f,
@@ -523,7 +514,7 @@ private fun SummaryCard(d: DashboardData, period: Period) {
                     val ratio = d.total.toFloat() / budget
                     val over = d.total > budget
                     val barColor by animateColorAsState(
-                        if (over) Color(0xFFFFCDD2) else onHero,
+                        if (over) redBeside(onHero) else onHero,
                         label = "budgetColor",
                     )
                     Meter(ratio, color = barColor, track = onHero.copy(alpha = 0.25f), height = 10.dp)
@@ -552,7 +543,8 @@ internal fun MoodEmoji(emoji: String) {
         scale.snapTo(0.3f)
         scale.animateTo(1f, spring(dampingRatio = Spring.DampingRatioHighBouncy, stiffness = Spring.StiffnessLow))
     }
-    Text(emoji, style = MaterialTheme.typography.headlineMedium, modifier = Modifier.scale(scale.value))
+    // For the eye only: what it stands for is said in words beside it.
+    Text(emoji, style = MaterialTheme.typography.headlineMedium, modifier = Modifier.scale(scale.value).clearAndSetSemantics {})
 }
 
 @Composable
@@ -568,13 +560,7 @@ private fun ComparePill(total: Long, prev: Long, prevName: String, onHero: Color
             else -> "เท่ากับ$prevName"
         }
     }
-    Box(
-        Modifier
-            .background(onHero.copy(alpha = 0.18f), RoundedCornerShape(50))
-            .padding(horizontal = 12.dp, vertical = 5.dp)
-    ) {
-        Text(text, style = MaterialTheme.typography.labelMedium, color = onHero, fontWeight = FontWeight.Medium)
-    }
+    Pill(text, onHero)
 }
 
 @OptIn(ExperimentalAnimationApi::class)
@@ -665,8 +651,8 @@ private fun CategoryRow(ct: CategoryTotal, total: Long, selected: Boolean, index
                     ct.category.name,
                     style = MaterialTheme.typography.bodyMedium,
                     fontWeight = FontWeight.Medium,
-                    modifier = Modifier.weight(1f),
-                    maxLines = 1,
+                    modifier = Modifier.weight(1f).padding(end = 8.dp),
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(Money.format(ct.total), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
@@ -747,7 +733,7 @@ private fun LazyListScope.transactionList(
                     ThaiDate.relative(day),
                     style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.weight(1f).padding(end = 8.dp),
                 )
                 Text(
                     Money.format(dayItems.sumOf { it.amount }),
@@ -778,13 +764,13 @@ private fun LazyListScope.transactionList(
 
 @Composable
 private fun EmptyState(modifier: Modifier = Modifier) {
-    val bounce = rememberInfiniteTransition(label = "empty")
-    val dy by bounce.animateFloat(
-        initialValue = 0f,
-        targetValue = -14f,
-        animationSpec = infiniteRepeatable(tween(700, easing = FastOutSlowInEasing), RepeatMode.Reverse),
-        label = "bounce",
-    )
+    val rise = remember { Animatable(0f) }
+    LaunchedEffect(Unit) {
+        repeat(3) {
+            rise.animateTo(-14f, tween(700, easing = FastOutSlowInEasing))
+            rise.animateTo(0f, tween(700, easing = FastOutSlowInEasing))
+        }
+    }
     Column(
         modifier
             .fillMaxWidth()
@@ -794,7 +780,7 @@ private fun EmptyState(modifier: Modifier = Modifier) {
         Text(
             "🧾",
             style = MaterialTheme.typography.displayMedium,
-            modifier = Modifier.graphicsLayer { translationY = dy.dp.toPx() },
+            modifier = Modifier.graphicsLayer { translationY = rise.value.dp.toPx() }.clearAndSetSemantics {},
         )
         Spacer(Modifier.height(8.dp))
         Text(
@@ -884,7 +870,8 @@ private fun ExpenseRow(e: Expense, d: DashboardData, shapes: ListItemShapes, onE
         leadingContent = { CategoryBadge(cat) },
         supportingContent = {
             Text(
-                "${cat.name} · ${e.time.toLocalDateTime().format(TIME_FORMAT)} น." + when {
+                // A no-break space: large text wraps before the time, not within it.
+                "${cat.name} · ${e.time.toLocalDateTime().format(TIME_FORMAT)}\u00A0น." + when {
                     e.billId != null -> " · จ่ายบิล"
                     e.excluded -> " · ไม่นับในงบ"
                     else -> ""
@@ -899,51 +886,25 @@ private fun ExpenseRow(e: Expense, d: DashboardData, shapes: ListItemShapes, onE
             )
         },
     ) {
-        Text(e.note.ifBlank { cat.name }, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(e.note.ifBlank { cat.name }, maxLines = 2, overflow = TextOverflow.Ellipsis)
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun PeriodPickerDialog(period: Period, onDismiss: () -> Unit, onPicked: (Period) -> Unit) {
     if (period.type == PeriodType.RANGE) {
-        val state = rememberDateRangePickerState(
-            initialSelectedStartDateMillis = period.start.toUtcMillis(),
-            initialSelectedEndDateMillis = period.end.toUtcMillis(),
-        )
-        DatePickerDialog(
-            onDismissRequest = onDismiss,
-            confirmButton = {
-                TextButton(
-                    enabled = state.selectedStartDateMillis != null,
-                    onClick = {
-                        val s = state.selectedStartDateMillis?.utcToLocalDate() ?: return@TextButton
-                        val e = state.selectedEndDateMillis?.utcToLocalDate() ?: s
-                        onPicked(Period(PeriodType.RANGE, s, e))
-                    },
-                ) { Text("ตกลง") }
-            },
-            dismissButton = { TextButton(onClick = onDismiss) { Text("ยกเลิก") } },
-        ) {
-            DateRangePicker(
-                state = state,
-                modifier = Modifier.weight(1f),
-                title = { Text("เลือกช่วงวันที่", modifier = Modifier.padding(start = 24.dp, top = 16.dp)) },
-            )
-        }
+        DayRangeDialog(period.start, period.end, onDismiss) { first, last -> onPicked(Period(PeriodType.RANGE, first, last)) }
     } else {
-        val state = rememberDatePickerState(initialSelectedDateMillis = period.start.toUtcMillis())
-        DatePickerDialog(
-            onDismissRequest = onDismiss,
-            confirmButton = {
-                TextButton(onClick = {
-                    state.selectedDateMillis?.let { onPicked(Period.of(period.type, it.utcToLocalDate())) }
-                        ?: onDismiss()
-                }) { Text("ตกลง") }
+        DayDialog(
+            day = period.start,
+            onDismiss = onDismiss,
+            onPicked = { onPicked(Period.of(period.type, it)) },
+            title = when (period.type) {
+                PeriodType.WEEK -> "เลือกวันในสัปดาห์ที่จะดู"
+                PeriodType.MONTH -> "เลือกวันในเดือนที่จะดู"
+                PeriodType.YEAR -> "เลือกวันในปีที่จะดู"
+                else -> "เลือกวันที่จะดู"
             },
-            dismissButton = { TextButton(onClick = onDismiss) { Text("ยกเลิก") } },
-        ) {
-            DatePicker(state = state)
-        }
+        )
     }
 }

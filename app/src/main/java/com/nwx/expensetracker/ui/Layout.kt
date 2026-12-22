@@ -5,6 +5,7 @@ import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -53,6 +54,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalWindowInfo
@@ -178,6 +180,31 @@ internal fun SectionCard(title: String?, content: @Composable () -> Unit) {
             content()
         }
     }
+}
+
+/**
+ * For shapes on a colored card whose text has [color]: darker or lighter than the card, whichever
+ * makes the text easier to read, not harder.
+ */
+internal fun shadeUnder(color: Color, alpha: Float): Color = (if (color.luminance() > 0.5f) Color.Black else Color.White).copy(alpha = alpha)
+
+/** For the bar on a colored card whose text has [color]: as light or as dark as the text, so it stands out from the card. */
+internal fun redBeside(color: Color): Color = if (color.luminance() > 0.5f) Color(0xFFFFCDD2) else Color(0xFF93000A)
+
+internal fun yellowBeside(color: Color): Color = if (color.luminance() > 0.5f) Color(0xFFFFE082) else Color(0xFF6B4A00)
+
+/** A short text in a pill, on a colored card whose text has [color]. */
+@Composable
+internal fun Pill(text: String, color: Color, bold: Boolean = false) {
+    Text(
+        text,
+        style = MaterialTheme.typography.labelMedium,
+        color = color,
+        fontWeight = if (bold) FontWeight.Bold else FontWeight.Medium,
+        modifier = Modifier
+            .background(shadeUnder(color, 0.18f), RoundedCornerShape(50))
+            .padding(horizontal = 12.dp, vertical = 5.dp),
+    )
 }
 
 private val CHOICE_PADDING = 8.dp

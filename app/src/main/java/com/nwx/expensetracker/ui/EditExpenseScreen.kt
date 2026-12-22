@@ -34,8 +34,6 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
-import androidx.compose.material3.DatePicker
-import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
@@ -46,9 +44,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TimePicker
-import androidx.compose.material3.rememberDatePickerState
-import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -90,8 +85,6 @@ import com.nwx.expensetracker.data.ThaiDate
 import com.nwx.expensetracker.data.safeTake
 import com.nwx.expensetracker.data.toLocalDateTime
 import com.nwx.expensetracker.data.toMillis
-import com.nwx.expensetracker.data.toUtcMillis
-import com.nwx.expensetracker.data.utcToLocalDate
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -526,32 +519,24 @@ fun EditExpenseScreen(
     if (reading != null) SlipScanDialog(onCancel = { reading?.cancel() })
 
     if (showDate) {
-        val state = rememberDatePickerState(initialSelectedDateMillis = dateTime.toLocalDate().toUtcMillis())
-        DatePickerDialog(
-            onDismissRequest = { showDate = false },
-            confirmButton = {
-                TextButton(onClick = {
-                    state.selectedDateMillis?.let { dateTime = dateTime.with(it.utcToLocalDate()) }
-                    showDate = false
-                }) { Text("ตกลง") }
+        DayDialog(
+            day = expenseDate,
+            onDismiss = { showDate = false },
+            onPicked = {
+                dateTime = dateTime.with(it)
+                showDate = false
             },
-            dismissButton = { TextButton(onClick = { showDate = false }) { Text("ยกเลิก") } },
-        ) { DatePicker(state = state) }
+        )
     }
 
     if (showTime) {
-        val state = rememberTimePickerState(initialHour = dateTime.hour, initialMinute = dateTime.minute, is24Hour = true)
-        AlertDialog(
-            onDismissRequest = { showTime = false },
-            confirmButton = {
-                TextButton(onClick = {
-                    dateTime = dateTime.withHour(state.hour).withMinute(state.minute)
-                    showTime = false
-                }) { Text("ตกลง") }
+        TimeDialog(
+            time = dateTime.toLocalTime(),
+            onDismiss = { showTime = false },
+            onPicked = {
+                dateTime = dateTime.withHour(it.hour).withMinute(it.minute)
+                showTime = false
             },
-            dismissButton = { TextButton(onClick = { showTime = false }) { Text("ยกเลิก") } },
-            title = { Text("เลือกเวลา") },
-            text = { TimePicker(state = state) },
         )
     }
 

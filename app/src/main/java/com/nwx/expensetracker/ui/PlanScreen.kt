@@ -39,8 +39,6 @@ import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.DatePicker
-import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -50,10 +48,8 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.SelectableDates
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -69,6 +65,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
@@ -87,20 +84,13 @@ import com.nwx.expensetracker.data.Repository
 import com.nwx.expensetracker.data.ThaiDate
 import com.nwx.expensetracker.data.toLocalDateTime
 import com.nwx.expensetracker.data.toMillis
-import com.nwx.expensetracker.data.toUtcMillis
-import com.nwx.expensetracker.data.utcToLocalDate
 import kotlinx.coroutines.launch
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.LocalTime
 import kotlin.math.abs
 
-/** "25 พ.ย. – 24 ธ.ค. 69"; both years when the period runs into the next year. */
-internal fun planRange(start: LocalDate, end: LocalDate): String =
-    if (start.year == end.year) "${ThaiDate.dayMonth(start)} – ${ThaiDate.short(end)}"
-    else "${ThaiDate.short(start)} – ${ThaiDate.short(end)}"
-
-internal fun planRange(plan: Plan): String = planRange(plan.start, plan.end)
+internal fun planRange(plan: Plan): String = ThaiDate.range(plan.start, plan.end)
 
 private val DAY_NAMES = listOf("จันทร์", "อังคาร", "พุธ", "พฤหัสฯ", "ศุกร์", "เสาร์", "อาทิตย์")
 
@@ -159,11 +149,11 @@ internal fun TodayBudgetCard(status: PlanStatus, onClick: (() -> Unit)? = null) 
         day.spent > 0 -> 1f
         else -> 0f
     }
-    // Green (the card's own color) → yellow from 80% of the limit → red once over it.
+    // The color of the text → yellow from 80% of the limit → red once over it.
     val barColor by animateColorAsState(
         when {
-            over -> Color(0xFFFFCDD2)
-            ratio >= 0.8f -> Color(0xFFFFE082)
+            over -> redBeside(onHero)
+            ratio >= 0.8f -> yellowBeside(onHero)
             else -> onHero
         },
         label = "todayColor",
@@ -206,18 +196,7 @@ internal fun TodayBudgetCard(status: PlanStatus, onClick: (() -> Unit)? = null) 
                 Spacer(Modifier.height(10.dp))
                 Meter(ratio, color = barColor, track = onHero.copy(alpha = 0.25f), height = 10.dp)
                 Spacer(Modifier.height(10.dp))
-                Box(
-                    Modifier
-                        .background(onHero.copy(alpha = 0.18f), RoundedCornerShape(50))
-                        .padding(horizontal = 12.dp, vertical = 5.dp)
-                ) {
-                    Text(
-                        planOutlook(status, day),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = onHero,
-                        fontWeight = if (day.left < 0) FontWeight.Bold else FontWeight.Medium,
-                    )
-                }
+                Pill(planOutlook(status, day), onHero, bold = day.left < 0)
             }
         }
     }
@@ -674,7 +653,8 @@ private fun MoneyCard(status: PlanStatus) {
 
 @Composable
 private fun MoneyLine(label: String, value: String, bold: Boolean = false, color: Color = Color.Unspecified) {
-    Row(Modifier.padding(vertical = 2.dp)) {
+    // The label and its amount are one stop for a screen reader.
+    Row(Modifier.padding(vertical = 2.dp).semantics(mergeDescendants = true) {}, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         Text(label, modifier = Modifier.weight(1f), color = color, fontWeight = if (bold) FontWeight.SemiBold else FontWeight.Normal)
         Text(value, color = color, fontWeight = if (bold) FontWeight.SemiBold else FontWeight.Normal)
     }
@@ -682,11 +662,11 @@ private fun MoneyLine(label: String, value: String, bold: Boolean = false, color
 
 @Composable
 private fun BillStatusRow(b: BillStatus) {
-    Row(Modifier.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.padding(vertical = 6.dp).semantics(mergeDescendants = true) {}, verticalAlignment = Alignment.CenterVertically) {
         if (b.isPaid) {
             Icon(
                 Icons.Filled.CheckCircle,
-                contentDescription = "จ่ายแล้ว",
+                contentDescription = null,
                 tint = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.size(24.dp),
             )
@@ -699,7 +679,7 @@ private fun BillStatusRow(b: BillStatus) {
             )
         }
         Spacer(Modifier.width(12.dp))
-        Column(Modifier.weight(1f)) {
+        Column(Modifier.weight(1f).padding(end = 8.dp)) {
             Text(b.bill.name, fontWeight = FontWeight.Medium)
             val paidOn = b.paidOn
             Text(
@@ -768,30 +748,16 @@ private fun IncomeDialog(
     )
 
     if (picking) {
-        val state = rememberDatePickerState(
-            initialSelectedDateMillis = date.toUtcMillis(),
-            selectableDates = DateRangeSelectable(from, to),
-        )
-        DatePickerDialog(
-            onDismissRequest = { picking = false },
-            confirmButton = {
-                TextButton(onClick = {
-                    state.selectedDateMillis?.let { day = it.utcToLocalDate().toEpochDay() }
-                    picking = false
-                }) { Text("ตกลง") }
+        DayDialog(
+            day = date,
+            onDismiss = { picking = false },
+            onPicked = {
+                day = it.toEpochDay()
+                picking = false
             },
-            dismissButton = { TextButton(onClick = { picking = false }) { Text("ยกเลิก") } },
-        ) { DatePicker(state = state) }
+            title = "วันที่ได้รับเงิน",
+            from = from,
+            to = to,
+        )
     }
-}
-
-/** Lets a date picker choose only days from [from] to [to]. */
-@OptIn(ExperimentalMaterial3Api::class)
-internal class DateRangeSelectable(private val from: LocalDate, private val to: LocalDate) : SelectableDates {
-    override fun isSelectableDate(utcTimeMillis: Long): Boolean {
-        val d = utcTimeMillis.utcToLocalDate()
-        return !d.isBefore(from) && !d.isAfter(to)
-    }
-
-    override fun isSelectableYear(year: Int): Boolean = year in from.year..to.year
 }

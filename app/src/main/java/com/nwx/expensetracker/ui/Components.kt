@@ -43,7 +43,14 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.setProgress
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.text
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
@@ -54,11 +61,13 @@ import androidx.compose.ui.unit.dp
 import com.nwx.expensetracker.data.Bar
 import com.nwx.expensetracker.data.Category
 import com.nwx.expensetracker.data.Money
+import kotlinx.coroutines.delay
 import kotlin.math.atan2
+import kotlin.math.ceil
+import kotlin.math.floor
 import kotlin.math.min
 import kotlin.math.roundToLong
 import kotlin.math.sqrt
-import kotlinx.coroutines.delay
 
 /** Ease-out with a small overshoot, so bars "pop" into place. */
 private val BackOut = Easing { x ->
@@ -131,7 +140,8 @@ fun AnimatedMoney(
         text = if (compact) Money.compact(shown) else Money.format(shown),
         style = style,
         color = color,
-        modifier = modifier,
+        // A screen reader reads the amount itself, not the numbers on the way there.
+        modifier = modifier.clearAndSetSemantics { text = AnnotatedString(if (compact) Money.compact(value) else Money.format(value)) },
     )
 }
 
@@ -149,14 +159,17 @@ private fun rememberEntrance(content: Any, spec: AnimationSpec<Float>): Animatab
 }
 
 /**
- * Bars grow in with a stagger; tap a bar for a tooltip. Dashed line = average.
+ * Bars grow in with a stagger; tap a bar for a tooltip. The dashed line is the [average] of a bar: so much [per] day, say.
  * With [limits] (one per bar), each bar gets a line at its limit instead, and bars over it turn red.
+ * For a screen reader the chart is a slider that goes from bar to bar.
  */
 @Composable
 fun BarChart(
     bars: List<Bar>,
     modifier: Modifier = Modifier,
     color: Color = MaterialTheme.colorScheme.primary,
+    average: Long = 0,
+    per: String = "",
     limits: List<Long>? = null,
 ) {
     if (bars.isEmpty()) return
@@ -165,7 +178,6 @@ fun BarChart(
     val haptic = LocalHapticFeedback.current
 
     val max = maxOf(bars.maxOfOrNull { it.value } ?: 0L, limits?.maxOrNull() ?: 0L).coerceAtLeast(1L)
-    val avg = bars.sumOf { it.value } / bars.size
     val overColor = MaterialTheme.colorScheme.error
     val limitColor = MaterialTheme.colorScheme.tertiary
     val measurer = rememberTextMeasurer()
@@ -179,17 +191,19 @@ fun BarChart(
     val avgColor = MaterialTheme.colorScheme.tertiary
 
     Column(modifier) {
-        val sel = selected?.let { bars.getOrNull(it) }
-        val selLimit = selected?.let { limits?.getOrNull(it) }
+        fun describe(i: Int): String {
+            val limit = limits?.getOrNull(i)
+            val amount = Money.format(bars[i].value)
+            return "${bars[i].detail}: " + if (limit != null) "ใช้ $amount · ลิมิต ${Money.format(limit)}" else amount
+        }
         Text(
-            text = when {
-                sel != null && selLimit != null -> "${sel.detail}: ใช้ ${Money.format(sel.value)} · ลิมิต ${Money.format(selLimit)}"
-                sel != null -> "${sel.detail}: ${Money.format(sel.value)}"
-                limits != null -> "เส้น = ลิมิตของวัน · แท่งสีแดง = ใช้เกิน · แตะแท่งเพื่อดูยอด"
-                else -> "เส้นประ = ค่าเฉลี่ย ${Money.format(avg)} · แตะแท่งเพื่อดูยอด"
+            text = selected?.let(::describe) ?: if (limits != null) {
+                "เส้น = ลิมิตของวัน · แท่งสีแดง = ใช้เกิน · แตะแท่งเพื่อดูยอด"
+            } else {
+                "เส้นประ = ค่าเฉลี่ย ${Money.format(average)}/$per · แตะแท่งเพื่อดูยอด"
             },
             style = MaterialTheme.typography.bodySmall,
-            color = if (sel != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+            color = if (selected != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(bottom = 8.dp),
         )
         Canvas(
@@ -202,6 +216,18 @@ fun BarChart(
                         val idx = (offset.x / slot).toInt().coerceIn(0, bars.lastIndex)
                         selected = if (selected == idx) null else idx
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    }
+                }
+                .semantics {
+                    contentDescription = "กราฟแท่ง ${bars.size} แท่ง"
+                    stateDescription = selected?.let(::describe) ?: "มากที่สุด ${describe(bars.indices.maxBy { bars[it].value })}"
+                    // Before the first bar: none is selected, and the state above is about them all.
+                    val position = selected?.let { it + 1f } ?: 0f
+                    progressBarRangeInfo = ProgressBarRangeInfo(position, 0f..bars.size.toFloat(), steps = bars.size - 1)
+                    setProgress { wanted ->
+                        val next = if (wanted > position) ceil(wanted) else floor(wanted)
+                        selected = (next.toInt().coerceIn(0, bars.size) - 1).takeIf { it >= 0 }
+                        true
                     }
                 },
         ) {
@@ -268,8 +294,8 @@ fun BarChart(
                 }
             }
 
-            if (avg > 0 && limits == null) {
-                val y = chartHeight - avg.toFloat() / max * usable
+            if (average > 0 && limits == null) {
+                val y = chartHeight - average.toFloat() / max * usable
                 drawLine(
                     color = avgColor,
                     start = Offset(0f, y),

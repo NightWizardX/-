@@ -25,6 +25,13 @@ enum class PeriodType(val label: String) {
     RANGE("ช่วง"),
 }
 
+/** What one bar of a chart stands for. */
+enum class BarSpan(val label: String) {
+    HOUR("ชั่วโมง"),
+    DAY("วัน"),
+    MONTH("เดือน"),
+}
+
 /** An inclusive date range [start]..[end]. */
 data class Period(val type: PeriodType, val start: LocalDate, val end: LocalDate) {
     val days: Int get() = ChronoUnit.DAYS.between(start, end).toInt() + 1
@@ -50,8 +57,16 @@ data class Period(val type: PeriodType, val start: LocalDate, val end: LocalDate
         PeriodType.MONTH -> ThaiDate.monthYear(start)
         PeriodType.YEAR -> ThaiDate.year(start)
         PeriodType.WEEK, PeriodType.RANGE ->
-            if (start == end) ThaiDate.short(start) else "${ThaiDate.short(start)} – ${ThaiDate.short(end)}"
+            if (start == end) ThaiDate.short(start) else ThaiDate.range(start, end)
     }
+
+    /** What the bars of this period's chart stand for: days for up to two months. */
+    val barSpan: BarSpan
+        get() = when {
+            type == PeriodType.DAY -> BarSpan.HOUR
+            days <= 62 -> BarSpan.DAY
+            else -> BarSpan.MONTH
+        }
 
     /** A date inside this period to use when switching to another period type. */
     fun anchor(today: LocalDate = LocalDate.now()): LocalDate = if (today in this) today else end
@@ -137,13 +152,18 @@ object ThaiDate {
 
     private fun buddhistYear(d: LocalDate) = d.year + 543
 
-    fun short(d: LocalDate) = "${d.dayOfMonth} ${MONTHS_SHORT[d.monthValue - 1]} ${buddhistYear(d) % 100}"
+    fun short(d: LocalDate) = "${dayMonth(d)} ${buddhistYear(d) % 100}"
+    fun medium(d: LocalDate) = "${dayMonth(d)} ${buddhistYear(d)}"
     fun long(d: LocalDate) = "${DOW[d.dayOfWeek.value - 1]} ${d.dayOfMonth} ${MONTHS[d.monthValue - 1]} ${buddhistYear(d)}"
     fun dayMonth(d: LocalDate) = "${d.dayOfMonth} ${MONTHS_SHORT[d.monthValue - 1]}"
     fun monthYear(d: LocalDate) = "${MONTHS[d.monthValue - 1]} ${buddhistYear(d)}"
+    fun monthAbbrYear(d: LocalDate) = "${MONTHS_SHORT[d.monthValue - 1]} ${buddhistYear(d)}"
     fun monthShort(ym: YearMonth) = "${MONTHS_SHORT[ym.monthValue - 1]} ${(ym.year + 543) % 100}"
     fun monthAbbr(ym: YearMonth) = MONTHS_SHORT[ym.monthValue - 1]
     fun year(d: LocalDate) = "ปี ${buddhistYear(d)}"
+    /** "25 พ.ย. – 24 ธ.ค. 69"; both years when they differ. A line may break between the two dates, but not within one. */
+    fun range(start: LocalDate, end: LocalDate): String =
+        "${(if (start.year == end.year) dayMonth(start) else short(start)).replace(' ', '\u00A0')} – ${short(end).replace(' ', '\u00A0')}"
     fun dowShort(d: LocalDate) = DOW_SHORT[d.dayOfWeek.value - 1]
 
     /** Header for a day in the transaction list. */
@@ -176,6 +196,8 @@ data class DashboardData(
     val avgPerMonth: Long,
     val byCategory: List<CategoryTotal>,
     val bars: List<Bar>,
+    /** What a bar is on average. In a period still in progress, over the time gone by, like [avgPerDay] and [avgPerMonth]. */
+    val avgPerBar: Long,
     val categories: Map<Long, Category>,
     val monthlyBudget: Long,
     /** Budget for the period shown: the monthly budget for a month, 12x it for a year, 0 otherwise. */
@@ -209,14 +231,21 @@ fun buildDashboard(
     val byCategory = expenses.groupBy { it.categoryId }
         .map { (id, list) -> CategoryTotal(categoryOf(id, categories), list.sumOf { it.amount }, list.size) }
         .sortedByDescending { it.total }
+    val avgPerDay = total / elapsedDays.coerceAtLeast(1)
+    val avgPerMonth = total / elapsedMonths.coerceAtLeast(1)
     return DashboardData(
         expenses = expenses,
         total = total,
         prevTotal = prevTotal,
-        avgPerDay = total / elapsedDays.coerceAtLeast(1),
-        avgPerMonth = total / elapsedMonths.coerceAtLeast(1),
+        avgPerDay = avgPerDay,
+        avgPerMonth = avgPerMonth,
         byCategory = byCategory,
         bars = buildBars(period, expenses),
+        avgPerBar = when (period.barSpan) {
+            BarSpan.HOUR -> total / 24
+            BarSpan.DAY -> avgPerDay
+            BarSpan.MONTH -> avgPerMonth
+        },
         categories = categories,
         monthlyBudget = monthlyBudget,
         periodBudget = when (period.type) {
@@ -229,8 +258,8 @@ fun buildDashboard(
 
 fun buildBars(period: Period, expenses: List<Expense>): List<Bar> {
     val times = expenses.map { it.time.toLocalDateTime() to it.amount }
-    return when {
-        period.type == PeriodType.DAY -> {
+    return when (period.barSpan) {
+        BarSpan.HOUR -> {
             val sums = LongArray(24)
             times.forEach { (t, a) -> sums[t.hour] += a }
             (0 until 24).map { h ->
@@ -242,7 +271,7 @@ fun buildBars(period: Period, expenses: List<Expense>): List<Bar> {
                 )
             }
         }
-        period.days <= 62 -> {
+        BarSpan.DAY -> {
             val byDay = times.groupBy({ it.first.toLocalDate() }, { it.second }).mapValues { it.value.sum() }
             val step = if (period.type == PeriodType.WEEK || period.days <= 10) 1 else (period.days + 6) / 7
             (0 until period.days).map { i ->
@@ -255,7 +284,7 @@ fun buildBars(period: Period, expenses: List<Expense>): List<Bar> {
                 )
             }
         }
-        else -> {
+        BarSpan.MONTH -> {
             val byMonth = times.groupBy({ YearMonth.from(it.first) }, { it.second }).mapValues { it.value.sum() }
             val first = YearMonth.from(period.start)
             val last = YearMonth.from(period.end)

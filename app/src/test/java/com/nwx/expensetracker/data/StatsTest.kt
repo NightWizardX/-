@@ -44,7 +44,17 @@ class StatsTest {
     @Test
     fun thaiDates() {
         assertEquals("16 ต.ค. 69", ThaiDate.short(LocalDate.of(2026, 10, 16)))
+        assertEquals("16 ต.ค. 2569", ThaiDate.medium(LocalDate.of(2026, 10, 16)))
         assertEquals("ตุลาคม 2569", ThaiDate.monthYear(LocalDate.of(2026, 10, 1)))
+    }
+
+    @Test
+    fun aDateRangeNamesBothYearsOnlyWhenTheyDiffer() {
+        fun range(a: LocalDate, b: LocalDate) = ThaiDate.range(a, b).replace('\u00A0', ' ')
+        assertEquals("25 พ.ย. – 24 ธ.ค. 69", range(LocalDate.of(2026, 11, 25), LocalDate.of(2026, 12, 24)))
+        assertEquals("25 ธ.ค. 69 – 24 ม.ค. 70", range(LocalDate.of(2026, 12, 25), LocalDate.of(2027, 1, 24)))
+        // The only places where a line may break are around the dash.
+        assertEquals(2, ThaiDate.range(LocalDate.of(2026, 11, 25), LocalDate.of(2026, 12, 24)).count { it == ' ' })
     }
 
     @Test
@@ -70,5 +80,19 @@ class StatsTest {
         assertEquals(7, d.bars.size)
         assertEquals(8000L, d.bars[0].value)
         assertEquals(2000L, d.bars[2].value)
+    }
+
+    @Test
+    fun theChartAndTheSummaryShowTheSameAverage() {
+        val today = LocalDate.of(2026, 10, 12)
+        val list = listOf(Expense(1, 240_000, 1, "", today.atTime(8, 0).toMillis()))
+        fun dashboard(type: PeriodType) =
+            buildDashboard(Period.of(type, today), list, prevTotal = 0, categories = emptyMap(), monthlyBudget = 0, today = today)
+        // Only the days and months gone by count: the 12th of the month, the 10th month of the year.
+        assertEquals(240_000L / 12, dashboard(PeriodType.MONTH).avgPerBar)
+        assertEquals(240_000L / 10, dashboard(PeriodType.YEAR).avgPerBar)
+        for (type in listOf(PeriodType.WEEK, PeriodType.MONTH)) dashboard(type).let { assertEquals(it.avgPerDay, it.avgPerBar) }
+        dashboard(PeriodType.YEAR).let { assertEquals(it.avgPerMonth, it.avgPerBar) }
+        assertEquals(240_000L / 24, dashboard(PeriodType.DAY).avgPerBar)
     }
 }
