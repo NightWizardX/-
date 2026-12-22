@@ -14,7 +14,7 @@ phones, and all its parts together:
   and no file is left that it can be read in.
 
 Usage: scripts/smoke-test.py app.apk [old.apk]
-Without old.apk, the update is left out. It needs a lower version number, and the same signature.
+old.apk is version 1.0.16, signed with the same key as app.apk. Without it, the update is left out.
 Needs one running emulator that can run ARM apps (the "google_apis" images of Android 12 and later
 can, except that of 13) and adb, from $ANDROID_HOME/platform-tools or the PATH. Real phones are
 refused: the app is removed first, and its data with it.
@@ -164,9 +164,19 @@ def enter_pin(pin):
     shell("; ".join(f"input tap {keys[digit].x} {keys[digit].y}" for digit in pin))
 
 
-def record(amount):
-    """Records an expense, from the first screen and back to it."""
+def open_form():
     tap("บันทึกรายจ่าย")
+
+
+def open_old_form():
+    """In version 1.0.16 the button for it has no name to find it by. It is below the one for slips."""
+    slips = wait_for("บันทึกจากรูปสลิป")
+    shell(f"input tap {slips.x} {slips.y + 165}")
+
+
+def record(amount, open_form=open_form):
+    """Records an expense, from the first screen and back to it."""
+    open_form()
     fill_in("จำนวนเงิน (บาท)", amount)
     fill_in("บันทึกช่วยจำ (ไม่บังคับ)", NOTE)
     tap("บันทึก")
@@ -243,8 +253,11 @@ def check_log():
 
 def become_root():
     """Emulators allow it. Not before the slip is shared: root can't let another app read a picture."""
-    adb("root")
-    retry("adb doesn't come back as root", lambda: shell("id -u").strip() == "0")
+    def root():
+        adb("root", must_work=False)  # ends the connection, sometimes before it has answered
+        return shell("id -u").strip() == "0"
+
+    retry("adb doesn't come back as root", root)
 
 
 def database_is_encrypted():
@@ -269,14 +282,14 @@ def check_files():
 
 
 def update(old_apk, apk):
-    """From an old version, which is still open with a half-typed expense: as people find an update."""
+    """From version 1.0.16, which is still open with a half-typed expense: as people find an update."""
     adb("uninstall", PACKAGE)
     adb("install", old_apk, timeout=300)
     start(FROM_ICON)
-    record("20")
+    record("20", open_old_form)
     if database_is_encrypted() or not files_that_tell():
         raise Failure("the old version encrypts its data too, so this update shows nothing")
-    tap("บันทึกรายจ่าย")
+    open_old_form()
     fill_in("จำนวนเงิน (บาท)", "45")
     shell("input keyevent KEYCODE_HOME")
     adb("logcat", "-b", "all", "-c", must_work=False)
