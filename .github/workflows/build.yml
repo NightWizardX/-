@@ -133,14 +133,16 @@ jobs:
   smoke-test:
     # Uses the APK itself, as people install it. All other tests run debug builds, without what R8
     # does to the app. It has libraries for ARM phones only, which Google's own images can run (the
-    # smaller ones of the device tests can't).
+    # smaller ones of the device tests can't). That of Android 11 can't run the one that reads slips:
+    # it doesn't know some instructions that every 64-bit ARM phone has.
     name: smoke-test (Android ${{ matrix.android }})
     needs: build
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { android: "11", image: "system-images;android-30;google_apis;x86_64" }
+          - { android: "12", image: "system-images;android-31;google_apis;x86_64" }
+          - { android: "13", image: "system-images;android-33;google_apis;x86_64" }
           - { android: "17", image: "system-images;android-37.0;google_apis;x86_64" }
     runs-on: ubuntu-latest
     timeout-minutes: 30

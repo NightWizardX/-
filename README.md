@@ -168,7 +168,7 @@ apksigner verify --print-certs expense-tracker.apk  # "certificate SHA-256 diges
   และแอปอื่นเรียกได้เฉพาะหน้าหลัก (เปิดแอปและแชร์สลิปเข้ามา)
 - CI รัน test บน emulator Android 8.1, 14 และ 17 ทุกครั้งที่ push (SQLCipher, Keystore, การย้ายฐานข้อมูลเดิม
   ไฟล์สำรอง การอ่านสลิป) พร้อมตรวจโค้ดด้วย Android Lint
-- จากนั้น CI ติดตั้ง **APK ตัวที่จะปล่อย** บน Android 11 และ 17 แล้วใช้งานเหมือนคนใช้ (`scripts/smoke-test.py`): บันทึกรายจ่าย
+- จากนั้น CI ติดตั้ง **APK ตัวที่จะปล่อย** บน Android 12, 13 และ 17 แล้วใช้งานเหมือนคนใช้ (`scripts/smoke-test.py`): บันทึกรายจ่าย
   ปิดแล้วเปิดใหม่ข้อมูลยังอยู่ อ่านสลิปที่แชร์มา ตั้ง PIN แล้วเปิดด้วย PIN อื่นไม่ได้ และค้นไฟล์ของแอปในเครื่องว่าไม่มี PIN
   หรือข้อความที่พิมพ์ในรูปที่อ่านได้ ถ้าขั้นใดไม่ผ่านจะไม่ปล่อยเวอร์ชัน
 - GitHub Actions ปักด้วย commit SHA และ Dependabot เสนออัปเดตเดือนละครั้ง เฉพาะเวอร์ชันที่ออกมาแล้วอย่างน้อย 7 วัน
@@ -179,7 +179,8 @@ apksigner verify --print-certs expense-tracker.apk  # "certificate SHA-256 diges
 - **Android Studio:** เปิดโฟลเดอร์นี้แล้วกด Run (ใช้ Gradle ตาม `gradle/wrapper/gradle-wrapper.properties`)
 - ไลบรารี OCR (Tesseract4Android) มาจาก JitPack ซึ่งตั้งไว้ใน `settings.gradle.kts` ให้ใช้กับไลบรารีนี้เท่านั้น
   และปัก checksum ไว้ใน `gradle/verification-metadata.xml` (JitPack build ไลบรารีจาก source ตอนมีคนขอ
-  ต่างจาก Google Maven และ Maven Central ที่แก้ไฟล์ของเวอร์ชันที่ปล่อยแล้วไม่ได้) ถ้าเปลี่ยนเวอร์ชันไลบรารีนี้ ให้รัน
+  ต่างจาก Google Maven และ Maven Central ที่แก้ไฟล์ของเวอร์ชันที่ปล่อยแล้วไม่ได้ ไฟล์จาก Maven Central
+  ดาวน์โหลดจากสำเนาที่ Google ดูแลก่อน ดู `gradle.properties`) ถ้าเปลี่ยนเวอร์ชันไลบรารีนี้ ให้รัน
   `gradle --write-verification-metadata sha256 assembleRelease` แล้วดูว่าไฟล์นั้นเปลี่ยนเฉพาะส่วนของ `tesseract4android`
 - **Command line:** ติดตั้ง JDK 21, Gradle (เวอร์ชันตาม `gradle/wrapper/gradle-wrapper.properties`) และ Android SDK แล้วรัน
   ```bash

@@ -12,7 +12,7 @@ phones, and all its parts together:
 - Neither what was typed nor the PIN can be read in the app's files or its log.
 
 Usage: scripts/smoke-test.py app.apk
-Needs one running emulator that can run ARM apps (the "google_apis" images of Android 11 and later
+Needs one running emulator that can run ARM apps (the "google_apis" images of Android 12 and later
 can) and adb, from $ANDROID_HOME/platform-tools or the PATH. Real phones are refused: the app is
 removed first, and its data with it.
 """
@@ -198,7 +198,7 @@ def add_slip():
         return address()
 
     retry("The picture of the slip cannot be added", added)
-    adb("push", SLIP, f"/sdcard/Pictures/{name}")  # "content write" would be the way, but fails on Android 11
+    adb("push", SLIP, f"/sdcard/Pictures/{name}")
     return retry("The picture of the slip is gone", address)
 
 
