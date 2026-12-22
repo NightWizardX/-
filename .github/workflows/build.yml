@@ -164,8 +164,6 @@ jobs:
           TOOLS="$ANDROID_HOME/cmdline-tools/latest/bin"
           yes | "$TOOLS/sdkmanager" --install emulator platform-tools "$IMAGE" > /dev/null
           echo no | "$TOOLS/avdmanager" create avd --name phone --device pixel_6 --package "$IMAGE"
-          # With a keyboard of its own, the emulator doesn't show the one on the screen.
-          echo "hw.keyboard=yes" >> "$ANDROID_AVD_HOME/phone.avd/config.ini"
           nohup "$ANDROID_HOME/emulator/emulator" -avd phone -memory 4096 -gpu swiftshader_indirect \
             -no-window -no-audio -no-boot-anim -no-snapshot -camera-back none -camera-front none > emulator.log 2>&1 &
           EMULATOR=$!

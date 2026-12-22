@@ -9,7 +9,7 @@ phones, and all its parts together:
   closes the app in the background.
 - A slip that another app shares is read.
 - Once a PIN is set the app opens locked, shows nothing, and takes no other PIN.
-- The app's files show neither what was typed nor the PIN.
+- Neither what was typed nor the PIN can be read in the app's files or its log.
 
 Usage: scripts/smoke-test.py app.apk
 Needs one running emulator that can run ARM apps (the "google_apis" images of Android 11 and later
@@ -104,19 +104,24 @@ def crashes():
     return log if PACKAGE in log else ""
 
 
+def app_log():
+    """What the app has written into the phone's log since it was installed."""
+    uid = re.search(r"uid:(\d+)", shell(f"pm list packages -U {PACKAGE}"))
+    log = adb("logcat", "-d", "-v", "threadtime", "-v", "uid")
+    return [line for line in log.splitlines() if uid and re.match(rf"\S+ \S+ +{uid[1]} ", line)]
+
+
 def wait_for(wanted, timeout=60, kind=""):
-    """The first item with the text [wanted] (or one that matches it, if it is a pattern), of this [kind]."""
-    fits = wanted.search if isinstance(wanted, re.Pattern) else wanted.__eq__
+    """The item that says [wanted], and is of this [kind], once it is on the screen."""
     end = time.monotonic() + timeout
     while True:
         for item in screen():
-            if item.kind.endswith(kind) and any(fits(text) for text in item.texts):
+            if wanted in item.texts and item.kind.endswith(kind):
                 return item
         if crashes():
             raise Failure("the app crashed")
         if time.monotonic() > end:
-            name = wanted.pattern if isinstance(wanted, re.Pattern) else wanted
-            raise Failure(f'"{name}" is not on the screen after {timeout} s')
+            raise Failure(f'"{wanted}" is not on the screen after {timeout} s')
 
 
 def tap(wanted, timeout=60):
@@ -124,18 +129,28 @@ def tap(wanted, timeout=60):
     shell(f"input tap {item.x} {item.y}")
 
 
+def scroll_to(wanted):
+    """Moves the screen up until it shows [wanted], which the keyboard may cover."""
+    for _ in range(5):
+        if any(wanted in item.texts for item in screen()):
+            return
+        shell("input swipe 540 1200 540 800 400")
+
+
 def fill_in(label, text):
     """Types into the field with this [label]."""
+    scroll_to(label)
     tap(label)
     shell(f"input text {text}")
     wait_for(text, kind="EditText")
 
 
 def enter_pin(pin):
-    keys = {text: item for item in screen() for text in item.texts if re.fullmatch(r"\d", text)}
-    missing = set(pin) - set(keys)
-    if missing:
-        raise Failure(f"no keys for {', '.join(sorted(missing))} on the number pad")
+    def pad():
+        keys = {text: item for item in screen() for text in item.texts if re.fullmatch(r"\d", text)}
+        return keys if len(keys) == 10 else None
+
+    keys = retry("No number pad on the screen", pad)
     shell("; ".join(f"input tap {keys[digit].x} {keys[digit].y}" for digit in pin))
 
 
@@ -190,7 +205,18 @@ def prepare(apk):
     shell("input keyevent KEYCODE_WAKEUP; wm dismiss-keyguard")
     adb("uninstall", PACKAGE, must_work=False)
     adb("install", apk, timeout=300)
+    adb("logcat", "-G", "16M", must_work=False)
     adb("logcat", "-b", "all", "-c", must_work=False)
+
+
+def check_log():
+    """Other apps can't read the log, but it is part of every bug report."""
+    lines = app_log()
+    if not lines:
+        raise Failure("the app's log can't be read")
+    found = [line for line in lines if NOTE in line or PIN in line or "฿" in line]
+    if found:
+        raise Failure(f"the app writes what was typed into the log: {found[0]}")
 
 
 def check_files():
@@ -235,7 +261,7 @@ def use(apk):
 
     step("New expense from the shortcut, half typed when Android closes the app")
     shortcuts = shell("dumpsys shortcut")
-    if not all(re.search(rf"ShortcutInfo {{id={name}, .*{re.escape(PACKAGE)}", shortcuts) for name in ("add", "slip")):
+    if not all(re.search(rf"id={name},[^{{}}]*packageName={re.escape(PACKAGE)}\b", shortcuts) for name in ("add", "slip")):
         raise Failure("the shortcuts are missing")
     start(FROM_SHORTCUT)
     fill_in("จำนวนเงิน (บาท)", "45")
@@ -280,7 +306,8 @@ def use(apk):
     enter_pin(PIN)
     wait_for("฿90")
 
-    step("Looking into the app's files")
+    step("Looking into the app's log and files")
+    check_log()
     check_files()
 
     if crashes():
@@ -289,18 +316,19 @@ def use(apk):
 
 
 def report(problem):
-    """Everything there is to know about a failure, in the log: it can be read without downloading anything."""
+    """What there is to know about a failure, in the output: it can be read there without downloading anything."""
     print(f"::error::{problem}")
     print("On the screen:")
     for item in screen():
         print(f"  {item.kind.rsplit('.', 1)[-1]} at {item.x},{item.y}: {' | '.join(item.texts)}")
-    print(f"Crash log:\n{crashes() or '  (nothing)'}")
-    log = adb("logcat", "-d", "-v", "time", must_work=False)
-    lines = [line for line in log.splitlines() if re.search(rf"{re.escape(PACKAGE)}|AndroidRuntime|ANR in|Tesseract|sqlcipher|SQLite", line)]
-    print("Log:", *lines[-150:], sep="\n  ")
+    print("Crashes:", crashes() or "none", sep="\n")
+    try:
+        print("The end of the app's log:", *app_log()[-150:], sep="\n  ")
+    except Failure as e:
+        print(f"No log: {e}")
     os.makedirs(FAILURE_DIR, exist_ok=True)
     with open(os.path.join(FAILURE_DIR, "logcat.txt"), "w", encoding="utf-8") as f:
-        f.write(log)
+        f.write(adb("logcat", "-d", must_work=False))
     with open(os.path.join(FAILURE_DIR, "screen.png"), "wb") as f:
         subprocess.run([ADB, "exec-out", "screencap", "-p"], stdout=f, timeout=60, check=False)
 
