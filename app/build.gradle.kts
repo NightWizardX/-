@@ -92,7 +92,11 @@ android {
     testOptions {
         unitTests {
             isIncludeAndroidResources = true
-            all { it.maxParallelForks = (Runtime.getRuntime().availableProcessors() / 2).coerceAtLeast(1) }
+            all {
+                it.maxParallelForks = (Runtime.getRuntime().availableProcessors() / 2).coerceAtLeast(1)
+                // Robolectric downloads the Android that the tests run on by itself.
+                it.systemProperty("robolectric.dependency.repo.url", providers.gradleProperty("mavenCentralMirror").get())
+            }
         }
         managedDevices {
             localDevices {
