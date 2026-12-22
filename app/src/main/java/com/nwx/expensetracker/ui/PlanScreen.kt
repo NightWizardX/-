@@ -41,7 +41,6 @@ import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.DropdownMenu
@@ -394,12 +393,7 @@ fun PlanScreen(
     ) { padding ->
         val d = data
         when {
-            d == null -> Box(
-                Modifier
-                    .fillMaxSize()
-                    .padding(padding),
-                contentAlignment = Alignment.Center,
-            ) { CircularProgressIndicator() }
+            d == null -> Loading(Modifier.padding(padding))
             d.status == null -> NoPlanYet(Modifier.padding(padding), onNewPlan)
             else -> PlanDetails(
                 data = d,

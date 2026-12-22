@@ -127,6 +127,10 @@ dependencies {
     implementation("androidx.compose.animation:animation")
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-core")
+    // Keeps what a screen has read while another screen covers it.
+    implementation("androidx.compose.runtime:runtime-retain")
+    // Moving between screens, with a preview of the screen before while the back gesture is made.
+    implementation("androidx.navigation3:navigation3-ui:1.2.2")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
     // Reading bank slips on the device: OCR (Thai + English traineddata in assets/tessdata) and the slip QR.
     implementation("cz.adaptech.tesseract4android:tesseract4android:4.9.0")

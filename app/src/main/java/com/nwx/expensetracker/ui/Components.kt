@@ -2,6 +2,8 @@ package com.nwx.expensetracker.ui
 
 import android.os.Build
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.AnimationSpec
+import androidx.compose.animation.core.AnimationVector1D
 import androidx.compose.animation.core.Easing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
@@ -28,8 +30,10 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -126,12 +130,14 @@ fun CategoryBadge(category: Category, size: Dp = 40.dp) {
     }
 }
 
-/** Fades and slides its content up the first time it is shown. */
+/** Fades and slides its content up the first time it is shown, not each time it is scrolled or navigated back to. */
 @Composable
 fun Appear(delayMillis: Int = 0, enabled: Boolean = true, content: @Composable () -> Unit) {
-    val progress = remember { Animatable(if (enabled) 0f else 1f) }
+    var shown by rememberSaveable { mutableStateOf(!enabled) }
+    val progress = remember { Animatable(if (shown) 1f else 0f) }
     LaunchedEffect(Unit) {
-        if (progress.value < 1f) {
+        if (!shown) {
+            shown = true
             delay(delayMillis.toLong())
             progress.animateTo(1f, tween(500, easing = FastOutSlowInEasing))
         }
@@ -144,7 +150,7 @@ fun Appear(delayMillis: Int = 0, enabled: Boolean = true, content: @Composable (
     ) { content() }
 }
 
-/** A money amount that counts up/down to its new value. */
+/** A money amount that counts up from 0 when it is first shown, and from there to each new value. */
 @Composable
 fun AnimatedMoney(
     value: Long,
@@ -154,8 +160,8 @@ fun AnimatedMoney(
     compact: Boolean = false,
 ) {
     // Last value drawn; plain holder (not state) so writing it during composition is harmless.
-    val lastShown = remember { LongArray(1) }
-    val from = remember { LongArray(1) }
+    val lastShown = rememberSaveable { LongArray(1) }
+    val from = remember { longArrayOf(lastShown[0]) }
     val progress = remember { Animatable(0f) }
     LaunchedEffect(value) {
         from[0] = lastShown[0]
@@ -172,6 +178,19 @@ fun AnimatedMoney(
     )
 }
 
+/** Goes from 0 to 1 once for each [content] of a chart: not again when that is scrolled or navigated back to. */
+@Composable
+private fun rememberEntrance(content: Any, spec: AnimationSpec<Float>): Animatable<Float, AnimationVector1D> {
+    var played by rememberSaveable { mutableIntStateOf(0) }
+    val hash = content.hashCode()
+    val progress = remember(content) { Animatable(if (played == hash) 1f else 0f) }
+    LaunchedEffect(content) {
+        played = hash
+        progress.animateTo(1f, spec)
+    }
+    return progress
+}
+
 /**
  * Bars grow in with a stagger; tap a bar for a tooltip. Dashed line = average.
  * With [limits] (one per bar), each bar gets a line at its limit instead, and bars over it turn red.
@@ -185,8 +204,7 @@ fun BarChart(
 ) {
     if (bars.isEmpty()) return
     var selected by remember(bars) { mutableStateOf<Int?>(null) }
-    val grow = remember(bars) { Animatable(0f) }
-    LaunchedEffect(bars) { grow.animateTo(1f, tween(1100, easing = LinearEasing)) }
+    val grow = rememberEntrance(bars, tween(1100, easing = LinearEasing))
     val haptic = LocalHapticFeedback.current
 
     val max = maxOf(bars.maxOfOrNull { it.value } ?: 0L, limits?.maxOrNull() ?: 0L).coerceAtLeast(1L)
@@ -334,8 +352,7 @@ fun DonutChart(
     center: @Composable () -> Unit = {},
 ) {
     val track = MaterialTheme.colorScheme.surfaceVariant
-    val sweep = remember(slices) { Animatable(0f) }
-    LaunchedEffect(slices) { sweep.animateTo(1f, tween(1100, easing = FastOutSlowInEasing)) }
+    val sweep = rememberEntrance(slices, tween(1100, easing = FastOutSlowInEasing))
     val dim by animateFloatAsState(if (selectedIndex != null) 1f else 0f, tween(350), label = "donutDim")
     val total = slices.sumOf { it.second }.toFloat()
     val haptic = LocalHapticFeedback.current

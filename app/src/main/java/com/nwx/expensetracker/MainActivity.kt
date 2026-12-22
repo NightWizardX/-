@@ -8,17 +8,11 @@ import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
 import android.widget.Toast
-import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material3.AlertDialog
@@ -31,7 +25,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.listSaver
@@ -62,16 +55,15 @@ import com.nwx.expensetracker.ui.PlanEditScreen
 import com.nwx.expensetracker.ui.PlanScreen
 import com.nwx.expensetracker.ui.SecurityScreen
 import com.nwx.expensetracker.ui.SettingsScreen
+import com.nwx.expensetracker.ui.launchPicker
 import kotlinx.coroutines.delay
-import java.net.URLDecoder
-import java.net.URLEncoder
 import java.time.Duration
 import java.time.LocalDate
 import java.time.LocalDateTime
 
 class MainActivity : FragmentActivity() { // BiometricPrompt needs a FragmentActivity
-    /** A slip image shared to the app ("แชร์" → บันทึกรายจ่าย), waiting to be opened (after the PIN). */
-    private val sharedSlip = mutableStateOf<String?>(null)
+    /** What the app was opened for from outside it, until the app itself shows (after the PIN) and does it. */
+    private val request = mutableStateOf<Request?>(null)
 
     /** The day the daily budget is for. Moves on at midnight, and when the app comes back after a while. */
     private val today = mutableStateOf(LocalDate.now())
@@ -88,15 +80,15 @@ class MainActivity : FragmentActivity() { // BiometricPrompt needs a FragmentAct
         // older versions get FLAG_SECURE while the lock is on, below).
         if (Build.VERSION.SDK_INT >= 33) setRecentsScreenshotEnabled(false)
         protectScreen()
-        // After a restart the saved screen stack already holds the shared slip.
-        if (savedInstanceState == null) sharedSlip.value = slipFrom(intent)
+        // After a restart the saved screens already hold what was asked for.
+        if (savedInstanceState == null) request.value = requestFrom(intent)
         AppData.open(this)
         setContent {
             AppTheme {
                 CompositionLocalProvider(LocalDeviceAuth provides deviceAuth) {
                     val lockSettings by lock.changes.collectAsState()
                     LaunchedEffect(lockSettings) { protectScreen() }
-                    Root(lock, sharedSlip, today)
+                    Root(lock, request, today)
                 }
             }
         }
@@ -120,10 +112,10 @@ class MainActivity : FragmentActivity() { // BiometricPrompt needs a FragmentAct
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        slipFrom(intent)?.let { sharedSlip.value = it }
+        requestFrom(intent)?.let { request.value = it }
     }
 
-    private fun slipFrom(intent: Intent?): String? {
+    private fun requestFrom(intent: Intent?): Request? {
         if (intent?.action != Intent.ACTION_SEND || intent.type?.startsWith("image/") != true) return null
         // Opened from Recent apps with the intent of an earlier share: that slip has been dealt with.
         if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return null
@@ -131,7 +123,7 @@ class MainActivity : FragmentActivity() { // BiometricPrompt needs a FragmentAct
         // point into this app's private storage.
         return IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
             ?.takeIf { it.scheme == ContentResolver.SCHEME_CONTENT }
-            ?.toString()
+            ?.let { Request.ReadSlip(it.toString()) }
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
@@ -142,75 +134,11 @@ class MainActivity : FragmentActivity() { // BiometricPrompt needs a FragmentAct
     }
 }
 
-private sealed interface Screen {
-    /** Stable string form: saved across process death and used as the transition key. */
-    val route: String
-
-    data object Dashboard : Screen {
-        override val route = "dashboard"
-    }
-
-    /** [slip]: URI of a slip image to read into the new expense. */
-    data class Edit(val expenseId: Long?, val date: LocalDate, val slip: String? = null) : Screen {
-        override val route: String
-            get() = "edit/${expenseId ?: "new"}/$date" + (slip?.let { "/slip/" + URLEncoder.encode(it, "UTF-8") } ?: "")
-    }
-
-    data object Settings : Screen {
-        override val route = "settings"
-    }
-
-    data object Categories : Screen {
-        override val route = "categories"
-    }
-
-    data object Security : Screen {
-        override val route = "security"
-    }
-
-    /** Sets the PIN: turns the lock on, or changes the PIN (after asking for the current one). */
-    data object PinSetup : Screen {
-        override val route = "pin-setup"
-    }
-
-    /** A savings plan; [planId] null = the current one. */
-    data class PlanOverview(val planId: Long?) : Screen {
-        override val route: String get() = "plan" + (planId?.let { "/$it" } ?: "")
-    }
-
-    /** Edits plan [planId], or with null sets up a new period starting today. */
-    data class PlanEdit(val planId: Long?) : Screen {
-        override val route: String get() = "plan-edit/${planId ?: "new"}"
-    }
-
-    companion object {
-        fun fromRoute(route: String): Screen? = when {
-            route == Dashboard.route -> Dashboard
-            route == Settings.route -> Settings
-            route == Categories.route -> Categories
-            route == Security.route -> Security
-            route == PinSetup.route -> PinSetup
-            route == "plan" -> PlanOverview(null)
-            route.startsWith("plan/") -> route.removePrefix("plan/").toLongOrNull()?.let { PlanOverview(it) }
-            route.startsWith("plan-edit/") -> PlanEdit(route.removePrefix("plan-edit/").toLongOrNull())
-            route.startsWith("edit/") -> {
-                val parts = route.split('/')
-                runCatching {
-                    val slip = if (parts.getOrNull(3) == "slip") URLDecoder.decode(parts[4], "UTF-8") else null
-                    Edit(parts[1].toLongOrNull(), LocalDate.parse(parts[2]), slip)
-                }.getOrNull()
-            }
-            else -> null
-        }
-    }
+/** What another app wants this one to do. */
+internal sealed interface Request {
+    /** Read the slip image shared to the app ("แชร์" → บันทึกรายจ่าย). */
+    data class ReadSlip(val uri: String) : Request
 }
-
-// Android may kill the app while it is in the background (e.g. while the user checks a
-// receipt in another app); these savers bring back the same screen and period afterwards.
-private val StackSaver = listSaver<List<Screen>, String>(
-    save = { stack -> stack.map { it.route } },
-    restore = { routes -> routes.mapNotNull { Screen.fromRoute(it) }.ifEmpty { listOf(Screen.Dashboard) } },
-)
 
 private val PeriodSaver = listSaver<Period, String>(
     save = { listOf(it.type.name, it.start.toString(), it.end.toString()) },
@@ -224,7 +152,7 @@ private const val APP_STATE = "app"
  * then the app itself.
  */
 @Composable
-private fun Root(lock: AppLock, sharedSlip: MutableState<String?>, today: MutableState<LocalDate>) {
+private fun Root(lock: AppLock, request: MutableState<Request?>, today: MutableState<LocalDate>) {
     val context = LocalContext.current
     val locked by lock.locked.collectAsState()
     val data by AppData.state.collectAsState()
@@ -246,77 +174,58 @@ private fun Root(lock: AppLock, sharedSlip: MutableState<String?>, today: Mutabl
             onRetry = { AppData.open(context) },
             onDeleteEverything = ::deleteEverything,
         )
-        else -> holder.SaveableStateProvider(APP_STATE) { App(sharedSlip, today, lock, ::deleteEverything) }
+        else -> holder.SaveableStateProvider(APP_STATE) {
+            App(remember { Repository.get(context) }, lock, request, today, ::deleteEverything)
+        }
     }
 }
 
+/** The app itself, once it is unlocked and its data is open. Carries out [request] and then clears it. */
 @Composable
-private fun App(
-    sharedSlip: MutableState<String?>,
-    todayState: MutableState<LocalDate>,
+internal fun App(
+    repo: Repository,
     lock: AppLock,
+    request: MutableState<Request?>,
+    today: MutableState<LocalDate>,
     onDeleteEverything: () -> Unit,
 ) {
     val context = LocalContext.current
-    val repo = remember { Repository.get(context) }
-    var stack by rememberSaveable(stateSaver = StackSaver) { mutableStateOf(listOf<Screen>(Screen.Dashboard)) }
+    val stack = rememberSaveable(saver = BackStack.Saver) { BackStack() }
     var period by rememberSaveable(stateSaver = PeriodSaver) {
         mutableStateOf(Period.of(repo.lastPeriodType, LocalDate.now()))
     }
-    val dashboardListState = rememberLazyListState()
-    val today = todayState.value
 
     LaunchedEffect(Unit) {
         while (true) {
             val now = LocalDateTime.now()
             delay(Duration.between(now, now.toLocalDate().plusDays(1).atStartOfDay()).toMillis() + 1_000)
-            todayState.value = LocalDate.now()
+            today.value = LocalDate.now()
         }
     }
 
-    fun push(screen: Screen) {
-        stack = stack + screen
+    val slipPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) stack.open(Screen.Edit(null, LocalDate.now(), uri.toString()))
     }
 
-    fun pop() {
-        if (stack.size > 1) stack = stack.dropLast(1)
-    }
-
-    BackHandler(enabled = stack.size > 1) { pop() }
-
-    val slip = sharedSlip.value
-    LaunchedEffect(slip) {
-        if (slip != null) {
-            // The same image shared twice opens once.
-            if (stack.none { it is Screen.Edit && it.slip == slip }) push(Screen.Edit(null, LocalDate.now(), slip))
-            sharedSlip.value = null
-        }
-    }
-
-    // Slide screens in from the right when going forward, back to the right when going back.
-    AnimatedContent(
-        targetState = stack,
-        contentKey = { it.last().route },
-        transitionSpec = {
-            val forward = targetState.size >= initialState.size
-            if (forward) {
-                ((slideInHorizontally(tween(320)) { it } + fadeIn(tween(320))) togetherWith
-                    (slideOutHorizontally(tween(320)) { -it / 4 } + fadeOut(tween(320))))
-                    .apply { targetContentZIndex = 1f }
-            } else {
-                ((slideInHorizontally(tween(320)) { -it / 4 } + fadeIn(tween(320))) togetherWith
-                    (slideOutHorizontally(tween(320)) { it } + fadeOut(tween(320))))
-                    .apply { targetContentZIndex = -1f }
+    LaunchedEffect(request.value) {
+        when (val wanted = request.value) {
+            null -> return@LaunchedEffect
+            is Request.ReadSlip -> {
+                // The same image shared twice opens once.
+                val open = stack.places.any { (it.screen as? Screen.Edit)?.slip == wanted.uri }
+                if (!open) stack.open(Screen.Edit(null, LocalDate.now(), wanted.uri))
             }
-        },
-        label = "nav",
-    ) { s ->
-        when (val screen = s.last()) {
+        }
+        request.value = null
+    }
+
+    Screens(stack) { place ->
+        val back = { stack.close(place) }
+        when (val screen = place.screen) {
             Screen.Dashboard -> DashboardScreen(
                 repo = repo,
                 period = period,
-                today = today,
-                listState = dashboardListState,
+                today = today.value,
                 onPeriodChange = {
                     period = it
                     repo.lastPeriodType = it.type
@@ -324,68 +233,64 @@ private fun App(
                 onAdd = {
                     // When looking at a past day, new entries default to that day.
                     val date = if (period.type == PeriodType.DAY) period.start else LocalDate.now()
-                    push(Screen.Edit(null, date))
+                    stack.open(Screen.Edit(null, date), from = place)
                 },
-                onSlip = { push(Screen.Edit(null, LocalDate.now(), it.toString())) },
-                onEdit = { push(Screen.Edit(it, LocalDate.now())) },
-                onSettings = { push(Screen.Settings) },
-                onPlan = { push(Screen.PlanOverview(null)) },
-                onNewPlan = { push(Screen.PlanEdit(null)) },
+                onSlip = { slipPicker.launchPicker(context, PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+                onEdit = { stack.open(Screen.Edit(it, LocalDate.now()), from = place) },
+                onSettings = { stack.open(Screen.Settings, from = place) },
+                onPlan = { stack.open(Screen.PlanOverview(null), from = place) },
+                onNewPlan = { stack.open(Screen.PlanEdit(null), from = place) },
             )
-            is Screen.Edit -> key(screen) {
-                EditExpenseScreen(
-                    repo = repo,
-                    expenseId = screen.expenseId,
-                    defaultDate = screen.date,
-                    slipUri = screen.slip,
-                    today = today,
-                    onDone = ::pop,
-                )
-            }
+            is Screen.Edit -> EditExpenseScreen(
+                repo = repo,
+                expenseId = screen.expenseId,
+                defaultDate = screen.date,
+                slipUri = screen.slip,
+                today = today.value,
+                onDone = back,
+            )
             Screen.Settings -> SettingsScreen(
                 repo = repo,
                 lock = lock,
-                onBack = ::pop,
-                onCategories = { push(Screen.Categories) },
-                onPlan = { push(Screen.PlanOverview(null)) },
-                onSecurity = { push(Screen.Security) },
+                onBack = back,
+                onCategories = { stack.open(Screen.Categories, from = place) },
+                onPlan = { stack.open(Screen.PlanOverview(null), from = place) },
+                onSecurity = { stack.open(Screen.Security, from = place) },
                 onDeleteEverything = onDeleteEverything,
             )
-            Screen.Categories -> CategoriesScreen(repo, onBack = ::pop)
-            Screen.Security -> SecurityScreen(lock, onBack = ::pop, onSetPin = { push(Screen.PinSetup) })
+            Screen.Categories -> CategoriesScreen(repo, onBack = back)
+            Screen.Security -> SecurityScreen(lock, onBack = back, onSetPin = { stack.open(Screen.PinSetup, from = place) })
             Screen.PinSetup -> {
                 val changing = remember { lock.enabled }
                 // Changing the PIN asked for the current one; whoever comes back to the app has to give it again.
-                if (changing) LifecycleEventEffect(Lifecycle.Event.ON_STOP) { pop() }
+                if (changing) LifecycleEventEffect(Lifecycle.Event.ON_STOP) { back() }
                 PinSetupScreen(
                     lock = lock,
                     title = if (changing) "ตั้ง PIN ใหม่" else "ตั้ง PIN สำหรับเปิดแอป",
                     onDone = {
-                        pop()
+                        back()
                         Toast.makeText(context, if (changing) "เปลี่ยน PIN แล้ว" else "เปิดล็อกแอปแล้ว", Toast.LENGTH_SHORT).show()
                     },
-                    onCancel = ::pop,
+                    onCancel = back,
                 )
             }
             is Screen.PlanOverview -> PlanScreen(
                 repo = repo,
                 planId = screen.planId,
-                today = today,
-                onBack = ::pop,
-                onEdit = { push(Screen.PlanEdit(it)) },
-                onNewPlan = { push(Screen.PlanEdit(null)) },
-                onOpenPlan = { push(Screen.PlanOverview(it)) },
+                today = today.value,
+                onBack = back,
+                onEdit = { stack.open(Screen.PlanEdit(it), from = place) },
+                onNewPlan = { stack.open(Screen.PlanEdit(null), from = place) },
+                onOpenPlan = { stack.open(Screen.PlanOverview(it), from = place) },
             )
-            is Screen.PlanEdit -> key(screen) {
-                PlanEditScreen(repo, planId = screen.planId, today = today, onDone = ::pop)
-            }
+            is Screen.PlanEdit -> PlanEditScreen(repo, planId = screen.planId, today = today.value, onDone = back)
         }
     }
 
     // Asked once, on the first start after installing or updating to the version with the lock.
     val lockSettings by lock.changes.collectAsState()
     val askAboutLock = remember(lockSettings) { !lock.asked && !lock.enabled }
-    if (askAboutLock && stack.last() == Screen.Dashboard) {
+    if (askAboutLock && stack.top.screen == Screen.Dashboard) {
         AlertDialog(
             onDismissRequest = { lock.asked = true },
             properties = DialogProperties(dismissOnClickOutside = false),
@@ -400,7 +305,7 @@ private fun App(
             confirmButton = {
                 TextButton(onClick = {
                     lock.asked = true
-                    push(Screen.PinSetup)
+                    stack.open(Screen.PinSetup)
                 }) { Text("ตั้ง PIN") }
             },
             dismissButton = { TextButton(onClick = { lock.asked = true }) { Text("ไว้ทีหลัง") } },

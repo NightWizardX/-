@@ -1,10 +1,6 @@
 package com.nwx.expensetracker.ui
 
-import android.net.Uri
 import android.widget.Toast
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.PickVisualMediaRequest
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.ExperimentalAnimationApi
 import androidx.compose.animation.animateColorAsState
@@ -44,6 +40,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
@@ -55,7 +52,6 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.DateRangePicker
@@ -95,7 +91,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
@@ -143,10 +141,9 @@ fun DashboardScreen(
     repo: Repository,
     period: Period,
     today: LocalDate,
-    listState: LazyListState,
     onPeriodChange: (Period) -> Unit,
     onAdd: () -> Unit,
-    onSlip: (Uri) -> Unit,
+    onSlip: () -> Unit,
     onEdit: (Long) -> Unit,
     onSettings: () -> Unit,
     onPlan: () -> Unit,
@@ -158,17 +155,13 @@ fun DashboardScreen(
     val planCard by rememberData<PlanCardData?>(null, today, version) {
         PlanCardData(repo.plans.dashboardStatus(today), repo.planCardDismissed)
     }
-    var filterCategory by remember(period) { mutableStateOf<Long?>(null) }
+    val listState = rememberLazyListState()
+    var filterCategory by rememberSaveable(period) { mutableStateOf<Long?>(null) }
     var showPicker by remember { mutableStateOf(false) }
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     val haptic = LocalHapticFeedback.current
-    // Rows already animated in for this period, so scrolling back doesn't replay the entrance.
-    val seenRows = remember(period) { mutableSetOf<Long>() }
     var dragX by remember { mutableFloatStateOf(0f) }
-    val slipPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-        uri?.let(onSlip)
-    }
 
     val shift: (Int) -> Unit = { n ->
         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -207,19 +200,26 @@ fun DashboardScreen(
         floatingActionButton = {
             Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 SmallFloatingActionButton(
-                    onClick = { slipPicker.launchPicker(context, PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+                    onClick = onSlip,
                     containerColor = MaterialTheme.colorScheme.secondaryContainer,
                 ) { Icon(ReceiptIcon, contentDescription = "บันทึกจากรูปสลิป") }
                 val atTop by remember(listState) { derivedStateOf { listState.firstVisibleItemIndex < 2 } }
                 ExtendedFloatingActionButton(
                     onClick = onAdd,
                     expanded = atTop,
-                    icon = { Icon(Icons.Filled.Add, contentDescription = null) },
+                    // Screen readers read the icon: Material hides the text from them, which goes when scrolling.
+                    icon = { Icon(Icons.Filled.Add, contentDescription = "บันทึกรายจ่าย") },
                     text = { Text("บันทึกรายจ่าย") },
                 )
             }
         },
     ) { padding ->
+        // No list before there is something in it: an empty one would forget how far it was scrolled.
+        val d = data
+        if (d == null) {
+            Loading(Modifier.padding(padding))
+            return@Scaffold
+        }
         LazyColumn(
             state = listState,
             modifier = Modifier
@@ -283,44 +283,35 @@ fun DashboardScreen(
                 }
             }
 
-            val d = data
-            if (d == null) {
-                item(key = "loading") {
-                    Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator()
-                    }
-                }
-            } else {
-                item(key = "summary") {
-                    Appear { SummaryCard(d, period) }
-                }
-                if (d.total > 0) {
-                    item(key = "bars") {
-                        Box(Modifier.animateItem()) {
-                            Appear(delayMillis = 100) {
-                                SectionCard(title = barTitle(period)) { BarChart(d.bars) }
-                            }
-                        }
-                    }
-                    item(key = "categories") {
-                        Box(Modifier.animateItem()) {
-                            Appear(delayMillis = 200) {
-                                CategoryCard(d, filterCategory) { id ->
-                                    filterCategory = if (filterCategory == id) null else id
-                                }
-                            }
-                        }
-                    }
-                }
-                transactionList(
-                    d = d,
-                    filter = filterCategory,
-                    seenRows = seenRows,
-                    onEdit = onEdit,
-                    onDelete = onDelete,
-                    onClearFilter = { filterCategory = null },
-                )
+            item(key = "summary") {
+                Appear { SummaryCard(d, period) }
             }
+            if (d.total > 0) {
+                item(key = "bars") {
+                    Box(Modifier.animateItem()) {
+                        Appear(delayMillis = 100) {
+                            SectionCard(title = barTitle(period)) { BarChart(d.bars) }
+                        }
+                    }
+                }
+                item(key = "categories") {
+                    Box(Modifier.animateItem()) {
+                        Appear(delayMillis = 200) {
+                            CategoryCard(d, filterCategory) { id ->
+                                filterCategory = if (filterCategory == id) null else id
+                            }
+                        }
+                    }
+                }
+            }
+            transactionList(
+                d = d,
+                filter = filterCategory,
+                listState = listState,
+                onEdit = onEdit,
+                onDelete = onDelete,
+                onClearFilter = { filterCategory = null },
+            )
         }
     }
 
@@ -589,8 +580,11 @@ private fun SummaryCard(d: DashboardData, period: Period) {
 /** Emoji that pops in with a springy bounce whenever the mood changes. */
 @Composable
 internal fun MoodEmoji(emoji: String) {
-    val scale = remember { Animatable(0f) }
+    var shown by rememberSaveable { mutableStateOf("") }
+    val scale = remember { Animatable(if (shown == emoji) 1f else 0f) }
     LaunchedEffect(emoji) {
+        if (shown == emoji) return@LaunchedEffect
+        shown = emoji
         scale.snapTo(0.3f)
         scale.animateTo(1f, spring(dampingRatio = Spring.DampingRatioHighBouncy, stiffness = Spring.StiffnessLow))
     }
@@ -682,7 +676,7 @@ private fun CategoryCard(d: DashboardData, selected: Long?, onSelect: (Long) -> 
 private fun CategoryRow(ct: CategoryTotal, total: Long, selected: Boolean, index: Int, onClick: () -> Unit) {
     val share = if (total > 0) ct.total.toFloat() / total else 0f
     // Bars fill from 0 shortly after the card appears, one after another.
-    var started by remember { mutableStateOf(false) }
+    var started by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(Unit) { started = true }
     val animShare by animateFloatAsState(
         targetValue = if (started) share else 0f,
@@ -744,7 +738,7 @@ private fun CategoryRow(ct: CategoryTotal, total: Long, selected: Boolean, index
 private fun LazyListScope.transactionList(
     d: DashboardData,
     filter: Long?,
-    seenRows: MutableSet<Long>,
+    listState: LazyListState,
     onEdit: (Long) -> Unit,
     onDelete: (Expense, onFailed: () -> Unit) -> Unit,
     onClearFilter: () -> Unit,
@@ -807,8 +801,10 @@ private fun LazyListScope.transactionList(
             val stagger = rowIndex.coerceAtMost(8) * 50
             rowIndex++
             item(key = e.id) {
+                // Rows make an entrance with the screen or a new period; one that is scrolled to is just there.
+                val scrolledTo = remember { Snapshot.withoutReadObservation { listState.isScrollInProgress } }
                 Box(Modifier.animateItem()) {
-                    Appear(delayMillis = stagger, enabled = seenRows.add(e.id)) {
+                    Appear(delayMillis = stagger, enabled = !scrolledTo) {
                         SwipeableExpenseRow(e, d, onEdit, onDelete)
                     }
                 }

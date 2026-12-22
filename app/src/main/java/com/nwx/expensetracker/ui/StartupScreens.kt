@@ -35,24 +35,30 @@ import androidx.compose.ui.unit.dp
 import com.nwx.expensetracker.data.SecureDatabase
 import kotlinx.coroutines.delay
 
-/** While the database opens. Usually a blink, so the spinner only shows if it takes a while. */
+/** While the database opens. */
 @Composable
 fun OpeningScreen() {
+    Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) { Loading(message = "กำลังเปิดข้อมูล…") }
+}
+
+/** In the place of what is still being read. Usually that is a blink, so the spinner only shows if it takes a while. */
+@Composable
+internal fun Loading(modifier: Modifier = Modifier, message: String? = null) {
     var slow by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         delay(400)
         slow = true
     }
-    Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+    Column(
+        modifier.fillMaxSize(),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
         if (slow) {
-            Column(
-                Modifier.fillMaxSize(),
-                verticalArrangement = Arrangement.Center,
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                CircularProgressIndicator()
+            CircularProgressIndicator()
+            if (message != null) {
                 Spacer(Modifier.height(16.dp))
-                Text("กำลังเปิดข้อมูล…", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(message, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
     }

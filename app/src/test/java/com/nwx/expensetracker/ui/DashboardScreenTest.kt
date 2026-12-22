@@ -1,7 +1,6 @@
 package com.nwx.expensetracker.ui
 
 import androidx.activity.ComponentActivity
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.hasScrollToNodeAction
@@ -53,7 +52,7 @@ class DashboardScreenTest {
         rule.setContent {
             AppTheme {
                 DashboardScreen(
-                    repo, Period.of(PeriodType.DAY, today), today, rememberLazyListState(),
+                    repo, Period.of(PeriodType.DAY, today), today,
                     onPeriodChange = {}, onAdd = {}, onSlip = {}, onEdit = {}, onSettings = {}, onPlan = {}, onNewPlan = {},
                 )
             }

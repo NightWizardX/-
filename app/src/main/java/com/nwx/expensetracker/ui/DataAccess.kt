@@ -9,7 +9,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.retain.retain
 import com.nwx.expensetracker.AppData
 import com.nwx.expensetracker.AppScope
 import kotlinx.coroutines.CancellationException
@@ -33,10 +33,13 @@ internal suspend fun <T> readData(read: () -> T): T =
         awaitCancellation()
     }
 
-/** What [read] returns, read again whenever one of [keys] changes. [initial] until the first time. */
+/**
+ * What [read] returns, read again whenever one of [keys] changes. [initial] until the first time. It is
+ * kept while another screen covers this one: going back shows it at once, scrolled to where it was.
+ */
 @Composable
 internal fun <T> rememberData(initial: T, vararg keys: Any?, read: () -> T): State<T> {
-    val state = remember { mutableStateOf(initial) }
+    val state = retain { mutableStateOf(initial) }
     LaunchedEffect(keys = keys) { state.value = readData(read) }
     return state
 }
