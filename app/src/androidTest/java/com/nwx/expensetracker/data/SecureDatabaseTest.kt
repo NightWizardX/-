@@ -16,6 +16,7 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
+import net.zetetic.database.sqlcipher.SQLiteDatabase as CipherDatabase
 
 /**
  * The database file on a real Android: SQLCipher encrypts it, a wrong key changes nothing, and the
@@ -152,6 +153,35 @@ class SecureDatabaseTest {
         } catch (e: SQLiteException) {
             // expected
         }
+    }
+
+    /** The trial versions of 2.0 left an encrypted database of version 2, whose plans had one amount to save. */
+    @Test
+    fun anEncryptedDatabaseIsUpgradedWithEverythingInIt() {
+        var repo = Repository.open(context)
+        repo.saveExpense(expense())
+        repo.monthlyBudget = 1_200_000
+        Repository.close()
+        val password = sqlcipherRawKey(DbKey.load(context))
+        CipherDatabase.openDatabase(dbFile.path, password, null, CipherDatabase.OPEN_READWRITE, null, null).use { db ->
+            for (table in listOf("pots", "plan_pots", "deposits")) db.execSQL("DROP TABLE $table")
+            db.execSQL(
+                "INSERT INTO plans (id, start_date, end_date, cycle, starting_money, target, reserve, mode) " +
+                    "VALUES (5, '2025-11-25', '2025-12-24', 'G1', 1600000, 300000, 0, 'SAVE')"
+            )
+            db.version = 2
+        }
+
+        repo = Repository.open(context)
+        assertEncrypted()
+        assertEquals(secret, repo.allExpenses().single().note)
+        assertEquals(1_200_000L, repo.monthlyBudget)
+        val pot = Pot(1, "เงินเก็บ", 300_000)
+        assertEquals(listOf(pot to 300_000L), repo.plans.planPots(repo.plans.latest()!!.id))
+        repo.plans.saveDeposit(Deposit(potId = pot.id, amount = 300_000, time = 1_764_045_000_000))
+        Repository.close()
+        assertEquals(mapOf(pot.id to 300_000L), Repository.open(context).plans.putAside())
+        assertFalse("the upgraded database is plain", dbFile.isPlainSqlite())
     }
 
     @Test
