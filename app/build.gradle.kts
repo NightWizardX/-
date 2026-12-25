@@ -124,7 +124,7 @@ android {
 dependencies {
     val composeBom = platform("androidx.compose:compose-bom:2026.12.00")
     implementation(composeBom)
-    implementation("androidx.core:core-ktx:1.19.1")
+    implementation("androidx.core:core-ktx:1.20.0")
     // Android 12's splash screen on older versions as well, kept until the data is open.
     implementation("androidx.core:core-splashscreen:1.2.0")
     implementation("androidx.activity:activity-compose:1.13.0")
@@ -144,12 +144,12 @@ dependencies {
     // Which way up a photo of a slip is, on Android 8 (later versions decode it the right way up).
     implementation("androidx.exifinterface:exifinterface:1.4.2")
     // The encrypted database.
-    implementation("net.zetetic:sqlcipher-android:4.21.0")
+    implementation("net.zetetic:sqlcipher-android:4.22.0")
     implementation("androidx.sqlite:sqlite:2.7.1")
     // App lock: fingerprint or face unlock.
     implementation("androidx.biometric:biometric:1.4.0")
     // BiometricPrompt needs a FragmentActivity.
-    implementation("androidx.fragment:fragment:1.9.1")
+    implementation("androidx.fragment:fragment:1.9.2")
     // App lock: the "app went to the background" signal that starts the lock timeout.
     implementation("androidx.lifecycle:lifecycle-process:2.11.1")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.11.1")
