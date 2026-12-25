@@ -239,6 +239,8 @@ jobs:
         env:
           KEYSTORE_BASE64: ${{ secrets.SIGNING_KEYSTORE_BASE64 }}
           KEY_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
+          # The certificate of every release since 1.0.8. It is public: each APK holds it.
+          RELEASE_CERT_SHA256: 044c729e5e556b5c3811cbb9adba068a595660300ae9790dc594725f73ad88ed
         run: |
           KS="$KEYSTORE_BASE64"
           PW="$(printf '%s' "$KEY_PASSWORD" | tr -d '[:space:]')"
@@ -268,13 +270,18 @@ jobs:
             --ks-pass env:PW --key-pass env:PW --v4-signing-enabled false \
             --out signed.apk expense-tracker.apk
           CERTS="$("$BUILD_TOOLS/apksigner" verify --print-certs signed.apk)"
-          if [ "$(printf '%s\n' "$CERTS" | grep -c '^Signer #[0-9]* certificate SHA-256 digest:')" -ne 1 ]; then
-            echo "::error::The signed APK should have exactly one signer."
+          # Each signer's line ends like this; how it starts depends on the version of the tool ("Signer #1
+          # certificate ..." up to 36, "V3.0 Signer: certificate ..." in 37).
+          CERT="$(printf '%s\n' "$CERTS" | sed -nE 's/^.*certificate SHA-256 digest: ([0-9a-f]{64})$/\1/p' | sort -u)"
+          # Phones refuse an update signed with another key, and people would have to remove the app,
+          # with their data, to install it.
+          if [ "$CERT" != "$RELEASE_CERT_SHA256" ]; then
+            echo "::error::Nothing is published: the APK isn't signed with the key of the releases since 1.0.8 (its certificate: $(echo ${CERT:-not found})). Put that key back in the secrets; if the change is meant, change RELEASE_CERT_SHA256 in this file."
             exit 1
           fi
           mv signed.apk expense-tracker.apk
           echo "apk_sha256=$(sha256sum expense-tracker.apk | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
-          echo "cert_sha256=$(printf '%s\n' "$CERTS" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')" >> "$GITHUB_OUTPUT"
+          echo "cert_sha256=$CERT" >> "$GITHUB_OUTPUT"
           echo "signed=true" >> "$GITHUB_OUTPUT"
 
       # The GitHub CLI that comes with the runner, rather than a third-party action holding write access.
