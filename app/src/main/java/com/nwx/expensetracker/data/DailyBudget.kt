@@ -51,7 +51,7 @@ data class DayBudget(
     val daysLeft: Int,
     /** Money for spending left for the rest of the period after this day's spending; negative = overspent. */
     val left: Long,
-    /** Leftovers set aside before [date] in [LeftoverMode.SAVE]. */
+    /** Saved on top of the target: leftovers set aside before [date] in [LeftoverMode.SAVE], and what else was put into savings by [date]. */
     val savedExtra: Long,
 ) {
     /** Left to spend on [date]; negative = over the day's limit. */
@@ -65,15 +65,17 @@ object DailyBudget {
      * app wasn't opened need no special handling.
      *
      * [spentByDay]: spending per day, bill payments excluded. [incomeByDay]: money received during the period.
+     * [extraSavingsByDay]: put into savings beyond the target; it can't be spent any more.
      */
     fun today(
         plan: SavingsPlan,
         today: LocalDate,
         spentByDay: Map<LocalDate, Long>,
         incomeByDay: Map<LocalDate, Long> = emptyMap(),
+        extraSavingsByDay: Map<LocalDate, Long> = emptyMap(),
     ): DayBudget {
         require(today in plan) { "$today is outside the period" }
-        return history(plan, today, spentByDay, incomeByDay).last()
+        return history(plan, today, spentByDay, incomeByDay, extraSavingsByDay).last()
     }
 
     /** Every day's budget from the start of the period through [until] (at most the last day). */
@@ -82,16 +84,23 @@ object DailyBudget {
         until: LocalDate,
         spentByDay: Map<LocalDate, Long>,
         incomeByDay: Map<LocalDate, Long> = emptyMap(),
+        extraSavingsByDay: Map<LocalDate, Long> = emptyMap(),
     ): List<DayBudget> {
         require(!until.isBefore(plan.start)) { "$until is before the period" }
         val last = if (until.isAfter(plan.end)) plan.end else until
         val days = ArrayList<DayBudget>()
         var income = 0L
         var spentBefore = 0L
-        var savedExtra = 0L
+        var leftovers = 0L // set aside, and not in the savings yet
+        var extraSavings = 0L
         var day = plan.start
         while (true) {
             income += incomeByDay[day] ?: 0L
+            // The leftovers go into the savings first: they were taken out of the money to spend already.
+            val extra = extraSavingsByDay[day] ?: 0L
+            leftovers = (leftovers - extra).coerceAtLeast(0L)
+            extraSavings += extra
+            val savedExtra = leftovers + extraSavings
             val bills = plan.bills.sumOf { b -> if (b.paidOn != null && !b.paidOn.isAfter(day)) b.paid else b.planned }
             val forSpending = plan.startingMoney + income - bills - plan.savingsTarget - plan.reserve
             val available = forSpending - spentBefore - savedExtra
@@ -100,7 +109,7 @@ object DailyBudget {
             val spent = spentByDay[day] ?: 0L
             days += DayBudget(day, limit, spent, daysLeft, available - spent, savedExtra)
             if (day == last) return days
-            if (plan.mode == LeftoverMode.SAVE) savedExtra += (limit - spent).coerceAtLeast(0L)
+            if (plan.mode == LeftoverMode.SAVE) leftovers += (limit - spent).coerceAtLeast(0L)
             spentBefore += spent
             day = day.plusDays(1)
         }

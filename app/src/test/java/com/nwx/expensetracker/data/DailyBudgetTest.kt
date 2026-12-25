@@ -49,6 +49,26 @@ class DailyBudgetTest {
     }
 
     @Test
+    fun savingMoreThanTheTargetLowersTheLimitFromThatDay() {
+        val spent = (1..4).associate { day(it) to baht(200) }
+        val extra = mapOf(day(5) to baht(520))
+        assertEquals(baht(200), DailyBudget.today(plan(), day(4), spent, extraSavingsByDay = extra).limit)
+        val d5 = DailyBudget.today(plan(), day(5), spent, extraSavingsByDay = extra)
+        assertEquals(baht(180), d5.limit) // (5,200 − 520) / 26
+        assertEquals(baht(520), d5.savedExtra)
+    }
+
+    /** What days left over is waiting to be saved: putting that into the savings takes nothing from the days to come. */
+    @Test
+    fun inSaveModeLeftoversAreWhatIsSavedFirst() {
+        val spent = mapOf(day(1) to baht(150), day(2) to baht(100)) // 50 and 100 left over
+        fun day3(extra: Long) = DailyBudget.today(plan(LeftoverMode.SAVE), day(3), spent, extraSavingsByDay = mapOf(day(3) to extra))
+        assertEquals(baht(200) to baht(150), day3(0).run { limit to savedExtra })
+        assertEquals(baht(200) to baht(150), day3(baht(150)).run { limit to savedExtra })
+        assertEquals(baht(190) to baht(430), day3(baht(430)).run { limit to savedExtra }) // (5,600 − 280) / 28
+    }
+
+    @Test
     fun lastDayMayUseEverythingLeft() {
         val spent = (1..29).associate { day(it) to baht(190) }
         val d = DailyBudget.today(plan(), day(30), spent)
@@ -130,6 +150,25 @@ class DailyBudgetTest {
             val saved = DailyBudget.saved(p.copy(bills = bills), spent, income)
             val forSpending = p.startingMoney - p.bills.sumOf { it.planned } - p.savingsTarget - p.reserve
             if (forSpending >= 0) assertTrue("saved $saved < target ${p.savingsTarget} for $p", saved >= p.savingsTarget)
+        }
+    }
+
+    /** Money is never counted twice or lost: what there is at the end is the target, what was saved on top of it, and the rest. */
+    @Test
+    fun everyBahtIsAccountedFor() {
+        val rnd = Random(26)
+        repeat(2_000) {
+            val len = rnd.nextInt(1, 40)
+            val p = plan(if (rnd.nextBoolean()) LeftoverMode.SAVE else LeftoverMode.ROLLOVER).copy(end = start.plusDays(len - 1L))
+            fun some(max: Long, oneIn: Int) = (1..len).filter { rnd.nextInt(oneIn) == 0 }.associate { day(it) to rnd.nextLong(1, max) }
+            val spent = some(baht(500), 2)
+            val income = some(baht(2_000), 8)
+            val extra = some(baht(700), 6)
+            val days = DailyBudget.history(p, p.end, spent, income, extra)
+            val last = days.last()
+            assertEquals(DailyBudget.saved(p, spent, income), p.savingsTarget + last.savedExtra + last.left)
+            days.zipWithNext { a, b -> assertTrue("less saved than the day before", b.savedExtra >= a.savedExtra) }
+            assertTrue(last.savedExtra >= extra.values.sum() && days.all { it.limit >= 0 })
         }
     }
 

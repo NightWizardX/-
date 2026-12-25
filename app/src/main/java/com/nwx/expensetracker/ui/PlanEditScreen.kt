@@ -66,13 +66,16 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.nwx.expensetracker.data.Bill
 import com.nwx.expensetracker.data.Cycle
+import com.nwx.expensetracker.data.Deposit
 import com.nwx.expensetracker.data.Expense
 import com.nwx.expensetracker.data.Income
 import com.nwx.expensetracker.data.LeftoverMode
 import com.nwx.expensetracker.data.Money
 import com.nwx.expensetracker.data.Plan
+import com.nwx.expensetracker.data.PlanItem
 import com.nwx.expensetracker.data.PlanMath
 import com.nwx.expensetracker.data.PlanStatus
+import com.nwx.expensetracker.data.Pot
 import com.nwx.expensetracker.data.Repository
 import com.nwx.expensetracker.data.ThaiDate
 import com.nwx.expensetracker.data.startMillis
@@ -82,24 +85,52 @@ import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.temporal.ChronoUnit
 
-/** One bill in the form. [key] tells rows apart (new rows have no [id] yet); amounts stay as typed. */
-private class BillRow(val key: Long, val id: Long, name: String, amount: String) {
+/** The lists in the form, and what it says about them. */
+private enum class ItemKind(val nameLabel: String, val add: String, val noName: String, val sameName: String, val remove: String) {
+    BILL("ชื่อบิล", add = "เพิ่มบิล", noName = "ใส่ชื่อบิล", sameName = "ชื่อซ้ำกับบิลอื่น", remove = "เอาบิล %s ออก"),
+    POT("ชื่อเงินเก็บ", add = "เพิ่มรายการเก็บ", noName = "ใส่ชื่อเงินเก็บ", sameName = "ชื่อซ้ำกับรายการอื่น", remove = "เอาเงินเก็บ %s ออก"),
+}
+
+/** One bill or pot in the form. [key] tells rows apart (new rows have no [id] yet); amounts stay as typed. */
+private class ItemRow(val key: Long, val id: Long, name: String, amount: String) {
     val nameField = TextFieldState(name)
     val amountField = TextFieldState(amount)
     val name: String get() = nameField.text.toString()
     val amount: String get() = amountField.text.toString()
-    val isBlank: Boolean get() = name.isBlank() && amount.isBlank()
+
+    /** Nothing was filled in. The name of the first pot is there from the start, so it doesn't count. */
+    fun isBlank(kind: ItemKind): Boolean =
+        amount.isBlank() && (name.isBlank() || kind == ItemKind.POT && name.trim() == Pot.DEFAULT_NAME)
 }
 
-private val BillRowsSaver = listSaver<List<BillRow>, String>(
+private val ItemRowsSaver = listSaver<List<ItemRow>, String>(
     save = { rows -> rows.flatMap { listOf(it.key.toString(), it.id.toString(), it.name, it.amount) } },
     restore = { flat ->
         flat.chunked(4).mapNotNull { c ->
             val key = c.getOrNull(0)?.toLongOrNull() ?: return@mapNotNull null
-            if (c.size == 4) BillRow(key, c[1].toLongOrNull() ?: 0L, c[2], c[3]) else null
+            if (c.size == 4) ItemRow(key, c[1].toLongOrNull() ?: 0L, c[2], c[3]) else null
         }
     },
 )
+
+private enum class ItemProblem { NAME, AMOUNT, SAME_NAME }
+
+/** What is wrong with [rows] that have been filled in, by their keys. */
+private fun problems(rows: List<ItemRow>): Map<Long, ItemProblem> = buildMap {
+    val names = HashSet<String>()
+    for (r in rows) {
+        val name = r.name.trim()
+        when {
+            name.isEmpty() -> put(r.key, ItemProblem.NAME)
+            Money.parse(r.amount) == null -> put(r.key, ItemProblem.AMOUNT)
+            !names.add(name.lowercase()) -> put(r.key, ItemProblem.SAME_NAME)
+        }
+    }
+}
+
+/** What the plan holds back for the [rows] that have an amount; [make] is the constructor of a bill or a pot. */
+private fun <T : PlanItem> items(rows: List<ItemRow>, make: (id: Long, name: String, amount: Long, active: Boolean) -> T): List<T> =
+    rows.mapNotNull { r -> Money.parse(r.amount)?.let { make(r.id, r.name.trim(), it, true) } }
 
 /** The kinds of [Cycle] the form offers, in the order of its buttons. */
 private enum class PayKind(val label: String) {
@@ -108,31 +139,28 @@ private enum class PayKind(val label: String) {
     GOVERNMENT("ข้าราชการ"),
 }
 
-private enum class BillProblem(val message: String) {
-    NAME("ใส่ชื่อบิล"),
-    AMOUNT("ใส่จำนวนเงินที่มากกว่า 0"),
-    DUPLICATE("ชื่อซ้ำกับบิลอื่น"),
-}
-
 /** Everything around the plan being edited that the form needs, read once. */
 private class PlanContext(
     /** The plan being edited; null for a new one. */
     val existing: Plan?,
     /** For a new plan: the plan running today, which the new one ends (or replaces, if it began today). */
     val current: Plan?,
+    /** For a new plan: the one before it. */
+    val last: Plan?,
     /** First day of the next plan after this one starts: this one must end before it. */
     val nextStart: LocalDate?,
     /** Recorded from the plan's first day on, for the live preview. */
     val expenses: List<Expense>,
     val incomes: List<Income>,
+    val deposits: List<Deposit>,
     /** What the user usually spends per day; null without enough history. */
     val usual: Long?,
 )
 
 /**
  * Sets up a new budget period starting today ([planId] null) or edits an existing one: when money
- * comes in, the money there is now, the period's bills, the savings target and what happens to each
- * day's leftover. The bottom bar shows the daily limit these give as they are typed.
+ * comes in, the money there is now, what is held back of it for bills and savings, and what happens to
+ * each day's leftover. The bottom bar shows the daily limit these give as they are typed.
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -149,16 +177,18 @@ fun PlanEditScreen(repo: Repository, planId: Long?, today: LocalDate, onDone: ()
     /** yyyy-MM-dd chosen by the user; empty = the day before the next payday. */
     var customEnd by rememberSaveable { mutableStateOf("") }
     val moneyField = rememberTextFieldState()
-    val targetField = rememberTextFieldState()
     val reserveField = rememberTextFieldState()
     var mode by rememberSaveable { mutableStateOf(LeftoverMode.ROLLOVER) }
-    var bills by rememberSaveable(stateSaver = BillRowsSaver) { mutableStateOf(emptyList<BillRow>()) }
+    var bills by rememberSaveable(stateSaver = ItemRowsSaver) { mutableStateOf(emptyList<ItemRow>()) }
+    var pots by rememberSaveable(stateSaver = ItemRowsSaver) { mutableStateOf(emptyList<ItemRow>()) }
     var nextKey by rememberSaveable { mutableLongStateOf(-1L) }
     var showErrors by remember { mutableStateOf(false) }
     var saving by remember { mutableStateOf(false) }
     var pickEnd by remember { mutableStateOf(false) }
     var dayMenu by remember { mutableStateOf(false) }
     val moneyFocus = remember { FocusRequester() }
+
+    fun newRow(name: String = "") = ItemRow(nextKey, 0L, name, "").also { nextKey -= 1 }
 
     val ctx by rememberData<PlanContext?>(null, planId, today) {
         val all = repo.plans.allPlans()
@@ -168,9 +198,11 @@ fun PlanEditScreen(repo: Repository, planId: Long?, today: LocalDate, onDone: ()
         PlanContext(
             existing = existing,
             current = if (planId == null) all.firstOrNull { today in it } else null,
+            last = if (planId == null) all.firstOrNull() else null,
             nextStart = all.filter { it.id != planId && it.start.isAfter(start) }.minOfOrNull { it.start },
             expenses = repo.expenses(start.startMillis(), until.startMillis()),
             incomes = repo.plans.incomes(start.startMillis(), until.startMillis()),
+            deposits = repo.plans.deposits(start.startMillis(), until.startMillis()),
             usual = repo.plans.usualDailySpending(today),
         )
     }
@@ -181,6 +213,7 @@ fun PlanEditScreen(repo: Repository, planId: Long?, today: LocalDate, onDone: ()
         if (loaded) return@LaunchedEffect
         val base: Plan?
         val initialBills: List<Pair<Bill, Long>>
+        val initialPots: List<Pair<Pot, Long>>
         if (planId != null) {
             val p = c.existing
             if (p == null) {
@@ -190,11 +223,13 @@ fun PlanEditScreen(repo: Repository, planId: Long?, today: LocalDate, onDone: ()
             }
             base = p
             initialBills = readData { repo.plans.planBills(p.id) }
+            initialPots = readData { repo.plans.planPots(p.id) }
             moneyField.setTextAndPlaceCursorAtEnd(Money.input(p.startingMoney))
             if (p.end != p.cycle.periodEnd(p.start)) customEnd = p.end.toString()
         } else {
-            base = readData { repo.plans.latest() }
+            base = c.last
             initialBills = readData { repo.plans.activeBills().map { it to it.amount } }
+            initialPots = readData { repo.plans.activePots().map { it to it.amount } }
         }
         if (base != null) {
             when (val cycle = base.cycle) {
@@ -208,11 +243,13 @@ fun PlanEditScreen(repo: Repository, planId: Long?, today: LocalDate, onDone: ()
                 }
                 Cycle.GovernmentSalary -> payKind = PayKind.GOVERNMENT
             }
-            targetField.setTextAndPlaceCursorAtEnd(if (base.target > 0) Money.input(base.target) else "")
             reserveField.setTextAndPlaceCursorAtEnd(if (base.reserve > 0) Money.input(base.reserve) else "")
             mode = base.mode
         }
-        bills = initialBills.map { (b, planned) -> BillRow(b.id, b.id, b.name, Money.input(planned)) }
+        fun rows(items: List<Pair<PlanItem, Long>>) = items.map { (item, planned) -> ItemRow(item.id, item.id, item.name, Money.input(planned)) }
+        bills = rows(initialBills)
+        // Someone who just saves only has to fill in how much.
+        pots = rows(initialPots).ifEmpty { listOf(newRow(Pot.DEFAULT_NAME)) }
         loaded = true
         if (isNew) {
             delay(150)
@@ -235,32 +272,29 @@ fun PlanEditScreen(repo: Repository, planId: Long?, today: LocalDate, onDone: ()
         .coerceIn(earliestEnd, latestEnd)
 
     val money = Money.parse(moneyField.text.toString())
-    val target = moneyOrNothing(targetField)
     val reserve = moneyOrNothing(reserveField)
-    val filledBills = bills.filterNot { it.isBlank }
-    val billProblems: Map<Long, BillProblem> = buildMap {
-        val names = HashSet<String>()
-        for (r in filledBills) {
-            val name = r.name.trim()
-            when {
-                name.isEmpty() -> put(r.key, BillProblem.NAME)
-                Money.parse(r.amount) == null -> put(r.key, BillProblem.AMOUNT)
-                !names.add(name.lowercase()) -> put(r.key, BillProblem.DUPLICATE)
-            }
-        }
-    }
-    val planBills = filledBills.mapNotNull { r -> Money.parse(r.amount)?.let { Bill(id = r.id, name = r.name.trim(), amount = it) } }
+    val filledBills = bills.filterNot { it.isBlank(ItemKind.BILL) }
+    val filledPots = pots.filterNot { it.isBlank(ItemKind.POT) }
+    val billProblems = problems(filledBills)
+    val potProblems = problems(filledPots)
+    val planBills = items(filledBills, ::Bill)
+    val planPots = items(filledPots, ::Pot)
     val billsTotal = planBills.sumOf { it.amount }
+    val target = planPots.sumOf { it.amount }
     // A new plan is given what there is now. What was recorded earlier today counts in it as well, so it
     // begins with what there was before that.
-    val startingMoney = if (isNew && c != null) money?.let { PlanMath.startingMoney(it, today, c.expenses, c.incomes) } else money
-    val draft = if (startingMoney != null && target != null && reserve != null) {
+    val startingMoney = if (isNew && c != null) money?.let { PlanMath.startingMoney(it, today, c.expenses, c.incomes, c.deposits) } else money
+    val draft = if (startingMoney != null && reserve != null) {
         Plan(planId ?: 0L, start, end, cycle, startingMoney, target, reserve, mode)
     } else {
         null
     }
-    val status = remember(draft, planBills, c, today) {
-        if (draft == null || c == null) null else PlanMath.status(draft, planBills.map { it to it.amount }, c.expenses, c.incomes, today)
+    val status = remember(draft, planBills, planPots, c, today) {
+        if (draft == null || c == null) {
+            null
+        } else {
+            PlanMath.status(draft, planBills.map { it to it.amount }, c.expenses, c.incomes, today, planPots.map { it to it.amount }, c.deposits)
+        }
     }
 
     fun save() {
@@ -270,12 +304,13 @@ fun PlanEditScreen(repo: Repository, planId: Long?, today: LocalDate, onDone: ()
         when {
             d == null -> Toast.makeText(context, "ตรวจจำนวนเงินอีกครั้ง", Toast.LENGTH_SHORT).show()
             billProblems.isNotEmpty() -> Toast.makeText(context, "ตรวจรายการบิลอีกครั้ง", Toast.LENGTH_SHORT).show()
+            potProblems.isNotEmpty() -> Toast.makeText(context, "ตรวจรายการเงินเก็บอีกครั้ง", Toast.LENGTH_SHORT).show()
             status == null || status.forSpending <= 0 ->
-                Toast.makeText(context, "เงินไม่พอสำหรับบิล เป้า และเงินสำรอง", Toast.LENGTH_SHORT).show()
+                Toast.makeText(context, "เงินไม่พอสำหรับบิล เงินเก็บ และเงินสำรอง", Toast.LENGTH_SHORT).show()
             else -> {
                 saving = true
                 scope.launch {
-                    if (trySave { repo.plans.save(d, planBills) }) {
+                    if (trySave { repo.plans.save(d, planBills, planPots) }) {
                         Toast.makeText(context, if (isNew) "เริ่มแผนแล้ว" else "บันทึกแผนแล้ว", Toast.LENGTH_SHORT).show()
                         onDone()
                     } else {
@@ -301,7 +336,8 @@ fun PlanEditScreen(repo: Repository, planId: Long?, today: LocalDate, onDone: ()
                     status = status,
                     usual = c?.usual,
                     billsTotal = billsTotal,
-                    onTarget = { targetField.setTextAndPlaceCursorAtEnd(if (it > 0) Money.input(it) else "") },
+                    // With several pots, which of them gets less is not for the app to say.
+                    onTarget = filledPots.singleOrNull()?.let { pot -> { pot.amountField.setTextAndPlaceCursorAtEnd(Money.input(it)) } },
                 )
                 Spacer(Modifier.height(10.dp))
                 Button(
@@ -407,63 +443,68 @@ fun PlanEditScreen(repo: Repository, planId: Long?, today: LocalDate, onDone: ()
                 }
             }
 
-            FormSection(if (isNew) "ตอนนี้มีเงินใช้ได้เท่าไร" else "เงินตั้งต้นของรอบ") {
+            FormSection(
+                if (isNew) "ตอนนี้มีเงินเท่าไร" else "เงินตั้งต้นของรอบ",
+                if (isNew) "เช่น เงินเดือนที่เพิ่งเข้า ยังไม่ต้องหักบิลหรือเงินเก็บ แอปหักให้เอง" else null,
+            ) {
                 MoneyField(
                     state = moneyField,
-                    label = if (isNew) "เงินที่มีตอนนี้ (ไม่รวมเงินเก็บ)" else "เงินที่มี (ไม่รวมเงินเก็บ)",
+                    label = "เงินที่มี (ไม่รวมเงินเก็บเดิม)",
                     isError = showErrors && money == null,
                     supporting = when {
                         showErrors && money == null -> "ใส่จำนวนเงินที่มากกว่า 0"
-                        isNew && c != null -> recordedToday(PlanMath.spentOn(today, c.expenses), PlanMath.receivedOn(today, c.incomes))
+                        isNew && c != null -> recordedToday(
+                            spent = PlanMath.spentOn(today, c.expenses),
+                            putAside = PlanMath.putAsideOn(today, c.deposits),
+                            received = PlanMath.receivedOn(today, c.incomes),
+                        )
                         else -> null
                     },
                     modifier = Modifier.focusRequester(moneyFocus),
                 )
+                // The same salary every period need not be typed again.
+                val last = c?.last
+                if (last != null && moneyField.text.isEmpty()) {
+                    val asBefore = PlanMath.moneyNow(last.startingMoney, today, c.expenses, c.incomes, c.deposits)
+                    if (asBefore > 0) {
+                        HintWithAction(
+                            "รอบก่อนเริ่มด้วย ${Money.format(last.startingMoney)}",
+                            MaterialTheme.colorScheme.onSurfaceVariant,
+                            action = "ใช้ยอดเดิม",
+                            onAction = { moneyField.setTextAndPlaceCursorAtEnd(Money.input(asBefore)) },
+                        )
+                    }
+                }
             }
 
             FormSection("บิลที่ต้องจ่ายในรอบนี้", "ค่าเช่า ค่าโทรศัพท์ ผ่อนของ ฯลฯ แอปกันเงินไว้ให้ และจำไว้ใช้รอบถัดไป") {
-                bills.forEach { row ->
-                    key(row.key) {
-                        BillEditor(
-                            row = row,
-                            problem = if (showErrors) billProblems[row.key] else null,
-                            onRemove = { bills = bills.filter { it.key != row.key } },
-                        )
-                    }
-                }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedButton(
-                        enabled = bills.size < Bill.MAX_COUNT,
-                        onClick = {
-                            bills = bills + BillRow(nextKey, 0L, "", "")
-                            nextKey -= 1
-                        },
-                    ) {
-                        Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("เพิ่มบิล")
-                    }
-                    if (billsTotal > 0) {
-                        Text(
-                            "รวม ${Money.format(billsTotal)}",
-                            modifier = Modifier
-                                .weight(1f)
-                                .padding(start = 12.dp),
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                    }
-                }
+                ItemRows(
+                    ItemKind.BILL,
+                    bills,
+                    problems = if (showErrors) billProblems else emptyMap(),
+                    total = billsTotal,
+                    onAdd = { bills = bills + newRow() },
+                    onRemove = { row -> bills = bills.filter { it.key != row.key } },
+                )
             }
 
-            FormSection("อยากเก็บรอบนี้เท่าไร") {
-                MoneyField(
-                    state = targetField,
-                    label = "เป้าเก็บเงินรอบนี้",
-                    isError = target == null,
-                    supporting = if (target == null) "จำนวนเงินไม่ถูกต้อง" else "เว้นว่างได้ถ้ายังไม่ตั้งเป้า",
+            FormSection("เงินที่จะเก็บในรอบนี้", "ฝากธนาคาร กองทุน ทอง ฯลฯ แอปกันเงินไว้ให้เหมือนบิล และจำไว้ใช้รอบถัดไป") {
+                ItemRows(
+                    ItemKind.POT,
+                    pots,
+                    problems = if (showErrors) potProblems else emptyMap(),
+                    total = target,
+                    onAdd = { pots = pots + newRow(if (pots.isEmpty()) Pot.DEFAULT_NAME else "") },
+                    onRemove = { row -> pots = pots.filter { it.key != row.key } },
                 )
-                Spacer(Modifier.height(8.dp))
+                if (filledPots.isEmpty()) {
+                    Text(
+                        "เว้นว่างได้ถ้ารอบนี้ยังไม่เก็บ",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Spacer(Modifier.height(16.dp))
                 MoneyField(
                     state = reserveField,
                     label = "เงินสำรองฉุกเฉิน (ไม่บังคับ)",
@@ -506,15 +547,19 @@ fun PlanEditScreen(repo: Repository, planId: Long?, today: LocalDate, onDone: ()
 }
 
 /** Why what was recorded today need not be added to the money there is now, or taken off it; null when there is nothing. */
-private fun recordedToday(spent: Long, received: Long): String? {
+private fun recordedToday(spent: Long, putAside: Long, received: Long): String? {
     val recorded = listOfNotNull(
         "รายจ่าย ${Money.format(spent)}".takeIf { spent > 0 },
+        "เงินเก็บ ${Money.format(putAside)}".takeIf { putAside > 0 },
         "เงินเข้า ${Money.format(received)}".takeIf { received > 0 },
     )
     return if (recorded.isEmpty()) null else "ใส่ยอดที่เหลืออยู่ตอนนี้ได้เลย ${recorded.joinToString(" และ")} ที่บันทึกไว้วันนี้ แอปคิดให้เอง"
 }
 
-/** The daily limit the form gives, whether the plan works at all, and how it compares with usual spending. */
+/**
+ * The daily limit the form gives, whether the plan works at all, and how it compares with usual spending.
+ * [onTarget]: saves less, so that the usual spending is left; null when that is for the user to do.
+ */
 @Composable
 private fun PlanPreview(
     isNew: Boolean,
@@ -522,7 +567,7 @@ private fun PlanPreview(
     status: PlanStatus?,
     usual: Long?,
     billsTotal: Long,
-    onTarget: (Long) -> Unit,
+    onTarget: ((Long) -> Unit)?,
 ) {
     val cs = MaterialTheme.colorScheme
     if (draft == null || status == null) {
@@ -530,16 +575,28 @@ private fun PlanPreview(
         return
     }
     val p = status.forSpending
-    // For a new plan: the target that leaves the usual daily spending, if that means lowering it.
-    val suggested = if (isNew && usual != null) PlanMath.targetFor(usual, draft, billsTotal, status.incomes.sumOf { it.amount })?.takeIf { it < draft.target } else null
+    // For a new plan: what may be saved to leave the usual daily spending, if that is less than planned.
+    val suggested = if (isNew && usual != null) {
+        PlanMath.targetFor(usual, draft, billsTotal, status.incomes.sumOf { it.amount })?.takeIf { it > 0 && it < draft.target }
+    } else {
+        null
+    }
+
+    @Composable
+    fun Advice(text: String, color: Color) = when {
+        suggested == null -> HintWithAction(text, color)
+        onTarget == null -> HintWithAction("$text · ถ้าเก็บรวม ${Money.format(suggested)} จะพอใช้", color)
+        else -> HintWithAction(text, color, action = "เก็บ ${Money.format(suggested)} แทน", onAction = { onTarget(suggested) })
+    }
+
     if (p <= 0) {
         Text(
-            if (p == 0L) "ไม่เหลือเงินให้ใช้เลย หลังกันบิล เป้า และเงินสำรอง"
-            else "เงินไม่พอสำหรับบิล เป้า และเงินสำรอง ขาด ${Money.format(-p)}",
+            if (p == 0L) "ไม่เหลือเงินให้ใช้เลย หลังกันบิล เงินเก็บ และเงินสำรอง"
+            else "เงินไม่พอสำหรับบิล เงินเก็บ และเงินสำรอง ขาด ${Money.format(-p)}",
             color = cs.error,
             fontWeight = FontWeight.SemiBold,
         )
-        HintWithAction("ลดเป้าหรือเงินสำรอง หรือเอาบิลที่ไม่ต้องจ่ายในรอบนี้ออก", cs.onSurfaceVariant, suggested, onTarget)
+        Advice("ลดเงินเก็บหรือเงินสำรอง หรือเอาบิลที่ไม่ต้องจ่ายในรอบนี้ออก", cs.onSurfaceVariant)
         return
     }
     val day = status.today
@@ -568,12 +625,7 @@ private fun PlanPreview(
     if (limit != null && usual != null && usual > 0) {
         if (limit < usual) {
             val pct = (usual - limit) * 100 / usual
-            HintWithAction(
-                "ปกติใช้วันละ ${Money.format(usual)} แผนนี้ให้วันละ ${Money.format(limit)} (−$pct%)",
-                cs.error,
-                suggested,
-                onTarget,
-            )
+            Advice("ปกติใช้วันละ ${Money.format(usual)} แผนนี้ให้วันละ ${Money.format(limit)} (−$pct%)", cs.error)
         } else {
             FactsText(
                 "ปกติใช้วันละ ${Money.format(usual)} · แผนนี้พอใช้ ✓",
@@ -590,14 +642,12 @@ internal fun moneyOrNothing(field: TextFieldState): Long? {
     return if (text.isBlank()) 0L else Money.parse(text)
 }
 
-/** A line of advice, with a button that lowers the target to [suggested] when there is one. */
+/** A line of advice, with a button that follows it when there is an [action]. */
 @Composable
-private fun HintWithAction(text: String, color: Color, suggested: Long?, onTarget: (Long) -> Unit) {
+private fun HintWithAction(text: String, color: Color, action: String? = null, onAction: () -> Unit = {}) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         Text(text, style = MaterialTheme.typography.bodySmall, color = color, modifier = Modifier.weight(1f))
-        if (suggested != null) {
-            TextButton(onClick = { onTarget(suggested) }) { Text("ลดเป้าเป็น ${Money.format(suggested)}") }
-        }
+        if (action != null) TextButton(onClick = onAction) { Text(action) }
     }
 }
 
@@ -639,16 +689,40 @@ private fun MoneyField(
     )
 }
 
+/** The [rows] of a list, a button for another one, and what they come to. */
 @Composable
-private fun BillEditor(row: BillRow, problem: BillProblem?, onRemove: () -> Unit) {
+private fun ItemRows(
+    kind: ItemKind,
+    rows: List<ItemRow>,
+    problems: Map<Long, ItemProblem>,
+    total: Long,
+    onAdd: () -> Unit,
+    onRemove: (ItemRow) -> Unit,
+) {
+    rows.forEach { row -> key(row.key) { ItemEditor(kind, row, problems[row.key], onRemove = { onRemove(row) }) } }
+    // The sum goes below the button rather than break in two where large text leaves no room beside it.
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), itemVerticalAlignment = Alignment.CenterVertically) {
+        OutlinedButton(enabled = rows.size < PlanItem.MAX_COUNT, onClick = onAdd) {
+            Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(6.dp))
+            Text(kind.add)
+        }
+        if (total > 0) {
+            Text("รวม ${Money.format(total)}", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+        }
+    }
+}
+
+@Composable
+private fun ItemEditor(kind: ItemKind, row: ItemRow, problem: ItemProblem?, onRemove: () -> Unit) {
     Column(Modifier.padding(bottom = 8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             OutlinedTextField(
                 state = row.nameField,
-                inputTransformation = atMost(Bill.MAX_NAME_LENGTH),
+                inputTransformation = atMost(PlanItem.MAX_NAME_LENGTH),
                 lineLimits = TextFieldLineLimits.SingleLine,
-                label = { Text("ชื่อบิล") },
-                isError = problem == BillProblem.NAME || problem == BillProblem.DUPLICATE,
+                label = { Text(kind.nameLabel) },
+                isError = problem == ItemProblem.NAME || problem == ItemProblem.SAME_NAME,
                 modifier = Modifier.weight(1.4f),
             )
             Spacer(Modifier.width(8.dp))
@@ -657,16 +731,24 @@ private fun BillEditor(row: BillRow, problem: BillProblem?, onRemove: () -> Unit
                 inputTransformation = MoneyInput,
                 lineLimits = TextFieldLineLimits.SingleLine,
                 label = { Text("บาท") },
-                isError = problem == BillProblem.AMOUNT,
+                isError = problem == ItemProblem.AMOUNT,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                 modifier = Modifier.weight(1f),
             )
             IconButton(onClick = onRemove) {
-                Icon(Icons.Filled.Close, contentDescription = "เอาบิล ${row.name} ออก")
+                Icon(Icons.Filled.Close, contentDescription = kind.remove.format(row.name))
             }
         }
         if (problem != null) {
-            Text(problem.message, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+            Text(
+                when (problem) {
+                    ItemProblem.NAME -> kind.noName
+                    ItemProblem.AMOUNT -> "ใส่จำนวนเงินที่มากกว่า 0"
+                    ItemProblem.SAME_NAME -> kind.sameName
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+            )
         }
     }
 }

@@ -13,6 +13,9 @@ data class Expense(
     val excluded: Boolean = false,
 )
 
+/** Something recorded already, that may be the same payment as the one being recorded. */
+data class Recorded(val amount: Long, val time: Long)
+
 data class Category(
     val id: Long = 0,
     val name: String,

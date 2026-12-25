@@ -6,11 +6,13 @@ import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.isSelectable
+import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.Insets
 import androidx.core.view.ViewCompat
@@ -18,11 +20,13 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory
 import com.nwx.expensetracker.data.Bill
 import com.nwx.expensetracker.data.Cycle
+import com.nwx.expensetracker.data.Deposit
 import com.nwx.expensetracker.data.Expense
 import com.nwx.expensetracker.data.ExpenseDb
 import com.nwx.expensetracker.data.LeftoverMode
 import com.nwx.expensetracker.data.Plan
 import com.nwx.expensetracker.data.PlanMath
+import com.nwx.expensetracker.data.Pot
 import com.nwx.expensetracker.data.Repository
 import com.nwx.expensetracker.data.toLocalDateTime
 import com.nwx.expensetracker.data.toMillis
@@ -45,6 +49,7 @@ import java.time.LocalDate
 class EditExpenseScreenTest {
     @get:Rule
     val rule = createAndroidComposeRule<ComponentActivity>()
+    private val restoration = StateRestorationTester(rule)
 
     private lateinit var db: ExpenseDb
     private lateinit var repo: Repository
@@ -58,17 +63,21 @@ class EditExpenseScreenTest {
     }
 
     private fun start(expenseId: Long? = null, date: LocalDate = today) {
-        rule.setContent {
+        restoration.setContent {
             AppTheme { EditExpenseScreen(repo, expenseId, defaultDate = date, slipUri = null, today = today, onDone = { done++ }) }
         }
         // The categories have been read, and one of them is chosen.
         waitUntil { rule.onAllNodes(isSelectable()).fetchSemanticsNodes().any { it.config[SemanticsProperties.Selected] } }
     }
 
-    /** ฿1,000 for ten days from today on, of which ฿200 are put aside for a bill: ฿80 a day. */
-    private fun startPlan() = repo.plans.save(
-        Plan(start = today, end = today.plusDays(9), cycle = Cycle.Monthly(31), startingMoney = 100_000, target = 0, reserve = 0, mode = LeftoverMode.ROLLOVER),
+    /** ฿1,000 for ten days from today on, of which ฿200 are held back for a bill, or for that and [saving]: ฿80 a day. */
+    private fun startPlan(vararg saving: String) = repo.plans.save(
+        Plan(
+            start = today, end = today.plusDays(9), cycle = Cycle.Monthly(31), startingMoney = 100_000L + saving.size * 30_000, target = saving.size * 30_000L,
+            reserve = 0, mode = LeftoverMode.ROLLOVER,
+        ),
         listOf(Bill(name = "ค่าเน็ต", amount = 20_000)),
+        saving.map { Pot(name = it, amount = 30_000) },
     )
 
     private fun isShown(text: String) = rule.onAllNodesWithText(text, substring = true).fetchSemanticsNodes().isNotEmpty()
@@ -199,6 +208,83 @@ class EditExpenseScreenTest {
         assertEquals(repo.plans.allBills().single().id, save().billId)
     }
 
+    /** A transfer to a savings account isn't an expense: it goes into the pot it was held back for. */
+    @Test
+    fun moneyPutAsideIsRecordedAsSavings() {
+        startPlan("เงินเก็บ", "กองทุน")
+        start()
+        amount.performTextInput("300")
+        waitFor("เกินงบวันนี้")
+        rule.onNodeWithText("นับในงบวันนี้").performClick()
+        rule.onNodeWithText("เก็บเงิน").assertIsNotSelected()
+        rule.onNodeWithText("เก็บเงิน: กองทุน").performClick()
+        waitFor("เก็บจากเงินที่กันไว้ วันนี้ยังใช้ได้อีก ฿80")
+        assertTrue(isShown("บันทึกเงินเก็บ"))
+        assertFalse(isShown("ช้อปปิ้ง")) // savings have no category
+        assertTrue(isShown("เงินเก็บไม่นับเป็นรายจ่าย"))
+
+        amount.performTextReplacement("400")
+        waitFor("งบวันนี้ ฿80 → ฿70") // ฿100 more than was held back
+        rule.onNodeWithText("บันทึก").performClick()
+        waitForToast("บันทึกเงินเก็บ ฿400 แล้ว")
+        assertEquals(1, done)
+        assertTrue(repo.allExpenses().isEmpty())
+        val saved = repo.plans.status(repo.plans.latest()!!, today).pots
+        assertEquals(listOf("เงินเก็บ" to 0L, "กองทุน" to 40_000L), saved.map { it.pot.name to it.putAside })
+    }
+
+    @Test
+    fun whatIsNotSavingsAfterAllHasItsCategoryBack() {
+        startPlan("เงินเก็บ")
+        start()
+        amount.performTextInput("50")
+        rule.onNodeWithText("นับในงบวันนี้").performClick()
+        rule.onNodeWithText("เก็บเงิน").performClick()
+        waitUntil { !isShown("อาหาร") }
+        rule.onNodeWithText("เก็บเงิน").performClick()
+        rule.onNodeWithText("นับในงบวันนี้").performClick()
+        waitFor("หลังบันทึก วันนี้ใช้ได้อีก ฿30")
+        rule.onNodeWithText("อาหาร").assertIsSelected()
+        assertEquals(1L, save().categoryId)
+        assertTrue(repo.plans.putAside().isEmpty())
+    }
+
+    /** Android closes an app in the background when it needs the memory. */
+    @Test
+    fun whatTheMoneyIsForSurvivesTheAppBeingClosed() {
+        startPlan("เงินเก็บ", "กองทุน")
+        start()
+        amount.performTextInput("300")
+        rule.onNodeWithText("นับในงบวันนี้").performClick()
+        rule.onNodeWithText("เก็บเงิน: กองทุน").performClick()
+        waitFor("บันทึกเงินเก็บ")
+        restoration.emulateSavedInstanceStateRestore()
+        waitFor("เก็บจากเงินที่กันไว้ วันนี้ยังใช้ได้อีก ฿80")
+        rule.onNodeWithText("เก็บเงิน: กองทุน").assertExists()
+        rule.onNodeWithText("บันทึก").performClick()
+        waitForToast("บันทึกเงินเก็บ ฿300 แล้ว")
+        assertEquals(mapOf(repo.plans.allPots()[1].id to 30_000L), repo.plans.putAside())
+        assertTrue(repo.allExpenses().isEmpty())
+    }
+
+    /** Before there were pots, such a transfer was best recorded as an expense that doesn't count. */
+    @Test
+    fun anExpenseCanBeTurnedIntoSavings() {
+        startPlan("เงินเก็บ")
+        val time = today.atTime(9, 5).toMillis()
+        val id = repo.saveExpense(Expense(amount = 30_000, categoryId = 1, note = "โอนเข้าออมทรัพย์", time = time, excluded = true))
+        start(expenseId = id)
+        waitFor("ไม่นับในงบ วันนี้ยังใช้ได้อีก ฿80")
+        rule.onNodeWithText("ไม่นับในงบ").performClick()
+        rule.onNodeWithText("เก็บเงิน").performClick()
+        waitFor("เก็บจากเงินที่กันไว้ วันนี้ยังใช้ได้อีก ฿80")
+        rule.onNodeWithText("เปลี่ยนเป็นเงินเก็บ").performClick()
+        waitForToast("บันทึกเงินเก็บ ฿300 แล้ว")
+        assertTrue(repo.allExpenses().isEmpty())
+        val pot = repo.plans.allPots().single().id
+        assertEquals(listOf(Deposit(1, pot, 30_000, time, "โอนเข้าออมทรัพย์")), repo.plans.deposits(0, Long.MAX_VALUE))
+    }
+
     @Test
     fun whatIsChangedInAnExpenseIsWhatIsSaved() {
         startPlan()
@@ -244,15 +330,19 @@ class EditExpenseScreenTest {
     private val start = LocalDate.of(2026, 12, 1)
 
     /** What is said on the [today]th of ten days with ฿7,000 to spend about [now], after [before]: days and baht. */
-    private fun note(today: Int, now: Pair<Int, Long>?, vararg before: Pair<Int, Long>, billId: Long? = null, excluded: Boolean = false): Pair<String, Boolean> {
+    private fun note(
+        today: Int, now: Pair<Int, Long>?, vararg before: Pair<Int, Long>, billId: Long? = null, excluded: Boolean = false, potId: Long? = null,
+    ): Pair<String, Boolean> {
         fun expense(id: Long, spent: Pair<Int, Long>, billId: Long? = null, excluded: Boolean = false) =
             Expense(id, spent.second * 100, 1, "", start.plusDays(spent.first - 1L).atTime(12, 0).toMillis(), billId, excluded)
         val plan = Plan(1, start, start.plusDays(9), Cycle.Monthly(11), 1_000_000, 200_000, 0, LeftoverMode.ROLLOVER)
+        val entry = now?.let { expense(0, it, billId, excluded) }
         val impact = PlanMath.impact(
             plan, listOf(Bill(7, "ค่าเช่า", 100_000) to 100_000L), before.mapIndexed { i, spent -> expense(i + 1L, spent) }, emptyList(),
-            start.plusDays(today - 1L), null, now?.let { expense(0, it, billId, excluded) },
+            start.plusDays(today - 1L), null, entry.takeIf { potId == null }, listOf(Pot(8, "เงินเก็บ", 200_000) to 200_000L), emptyList(),
+            entry?.takeIf { potId != null }?.let { Deposit(0, potId!!, it.amount, it.time) },
         )
-        return budgetNote(impact!!, billId != null, excluded)
+        return budgetNote(impact!!, Purpose(billId, potId, excluded))
     }
 
     @Test
@@ -269,6 +359,9 @@ class EditExpenseScreenTest {
         assertEquals("ใช้เงินที่กันไว้ให้บิล วันนี้ยังใช้ได้อีก ฿700" to false, note(1, 1 to 1_000, billId = 7))
         assertEquals("งบวันนี้ ฿700 → ฿650" to true, note(1, 1 to 1_500, billId = 7)) // ฿500 more than put aside
         assertEquals("ไม่นับในงบ วันนี้ยังใช้ได้อีก ฿700" to false, note(1, 1 to 1_600, excluded = true))
+        assertEquals("เก็บจากเงินที่กันไว้ วันนี้ยังใช้ได้อีก ฿700" to false, note(1, 1 to 2_000, potId = 8))
+        assertEquals("งบวันนี้ ฿700 → ฿690" to true, note(1, 1 to 2_100, potId = 8)) // ฿100 more than put aside
+        assertEquals("วันนี้ใช้เกินงบแล้ว ฿900" to true, note(1, 1 to 2_000, 1 to 1_600, potId = 8))
     }
 
     @Test

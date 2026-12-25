@@ -68,6 +68,7 @@ class PlanMathTest {
         mode = LeftoverMode.ROLLOVER,
     )
     private val rent = Bill(1, "ค่าเช่า", 350_000)
+    private val savings = Pot(1, "เงินเก็บ", 300_000)
 
     @Test
     fun recordsOutsideThePeriodAreIgnored() {
@@ -108,9 +109,12 @@ class PlanMathTest {
     fun tomorrowsLimitIsWhatTomorrowWillShow() {
         val expenses = listOf(Expense(1, 40_000, 1, "", at(d(2026, 11, 25))))
         val bills = listOf(rent to 350_000L)
+        val pots = listOf(savings to 300_000L)
+        // The second one is more than what is held back for it.
+        val deposits = listOf(Deposit(1, savings.id, 200_000, at(d(2026, 11, 28))), Deposit(2, savings.id, 180_000, at(d(2026, 12, 5))))
         for (mode in LeftoverMode.values()) {
             val p = plan.copy(mode = mode)
-            fun on(day: LocalDate) = PlanMath.status(p, bills, expenses, emptyList(), day)
+            fun on(day: LocalDate) = PlanMath.status(p, bills, expenses, emptyList(), day, pots, deposits)
             var day = p.start
             while (day.isBefore(p.end)) {
                 assertEquals("$mode $day", on(day.plusDays(1)).today!!.limit, on(day).tomorrowLimit)
@@ -135,13 +139,17 @@ class PlanMathTest {
             Expense(4, 99_999, 1, "", at(today.minusDays(1))),
         )
         val incomes = listOf(Income(1, 50_000, at(today)), Income(2, 99_999, at(today.minusDays(1))))
-        val start = PlanMath.startingMoney(1_000_000, today, expenses, incomes)
-        assertEquals(1_000_000L + 12_000 + 350_000 - 50_000, start)
+        val deposits = listOf(Deposit(1, savings.id, 300_000, at(today)), Deposit(2, savings.id, 99_999, at(today.minusDays(1))))
+        val start = PlanMath.startingMoney(1_000_000, today, expenses, incomes, deposits)
+        assertEquals(1_000_000L + 12_000 + 350_000 + 300_000 - 50_000, start)
+        assertEquals(1_000_000L, PlanMath.moneyNow(start, today, expenses, incomes, deposits))
 
         // What is left of it after all that is what there is now.
-        val s = PlanMath.status(plan.copy(startingMoney = start, target = 0, reserve = 0), listOf(rent to 350_000L), expenses, incomes, today)
+        val s = PlanMath.status(
+            plan.copy(startingMoney = start, reserve = 0), listOf(rent to 350_000L), expenses, incomes, today, listOf(savings to 300_000L), deposits,
+        )
         assertEquals(1_000_000L, s.today!!.left)
-        assertEquals(1_000_000L, s.saved)
+        assertEquals(1_000_000L + 300_000, s.saved)
 
         // Received more today than there is left: what it was spent on isn't recorded.
         assertEquals(0L, PlanMath.startingMoney(10_000, today, emptyList(), incomes))
@@ -157,15 +165,58 @@ class PlanMathTest {
             BillStatus(phone, 60_000, 0, null),
             BillStatus(gym, 60_000, 0, null),
         )
-        assertEquals(rent, PlanMath.suggestBill(unpaid, 350_000, listOf("นาย ก. ใจดี")))
-        // The name wins over the amount.
-        assertEquals(phone, PlanMath.suggestBill(unpaid, 350_000, listOf("ค่าโทรศัพท์ ธ.ค.")))
+        assertEquals(rent, PlanMath.suggest(unpaid, 350_000, memo = null, receiver = "นาย ก. ใจดี"))
+        // The name wins over the amount, wherever it is.
+        assertEquals(phone, PlanMath.suggest(unpaid, 350_000, memo = "ค่าโทรศัพท์ ธ.ค.", receiver = null))
+        assertEquals(gym, PlanMath.suggest(unpaid, 350_000, memo = null, receiver = "ฟิตเนส สาขา 2"))
         // Two bills of 600: the amount alone can't tell which.
-        assertNull(PlanMath.suggestBill(unpaid, 60_000, emptyList()))
-        assertNull(PlanMath.suggestBill(unpaid, 12_345, listOf("ร้านกาแฟ")))
+        assertNull(PlanMath.suggest(unpaid, 60_000, memo = null, receiver = null))
+        assertNull(PlanMath.suggest(unpaid, 12_345, memo = null, receiver = "ร้านกาแฟ"))
         // A bill already paid isn't offered again.
         val rentPaid = unpaid.map { if (it.bill == rent) it.copy(paid = 350_000, paidOn = d(2026, 11, 27)) else it }
-        assertNull(PlanMath.suggestBill(rentPaid, 350_000, listOf("ค่าเช่า")))
+        assertNull(PlanMath.suggest(rentPaid, 350_000, memo = "ค่าเช่า", receiver = null))
+    }
+
+    /** Taken for savings by mistake, an expense would be missing from the expenses: only the memo says it is one. */
+    @Test
+    fun slipIsSavingsOnlyIfItsMemoSaysSo() {
+        val fund = PotStatus(Pot(2, "กองทุน", 60_000), 60_000, emptyList())
+        val pots = listOf(PotStatus(savings, 300_000, emptyList()), fund)
+        assertEquals(savings, PlanMath.suggest(pots, 250_000, memo = "โอนเงินเก็บ ธ.ค.", receiver = null))
+        assertEquals(fund.pot, PlanMath.suggest(pots, 60_000, memo = "กองทุน", receiver = null))
+        assertNull(PlanMath.suggest(pots, 60_000, memo = null, receiver = "กองทุนหมู่บ้าน"))
+        assertNull(PlanMath.suggest(pots, 300_000, memo = null, receiver = null))
+        // A bill of the same amount could be meant just as well.
+        val phone = BillStatus(Bill(2, "ค่าโทรศัพท์", 60_000), 60_000, 0, null)
+        assertNull(PlanMath.suggest(pots + phone, 60_000, memo = null, receiver = null))
+        assertEquals(phone.bill, PlanMath.suggest(listOf(pots[0], phone), 60_000, memo = null, receiver = null))
+        // Nothing is waiting for more.
+        val full = fund.copy(deposits = listOf(Deposit(1, 2, 60_000, at(plan.start))))
+        assertNull(PlanMath.suggest(listOf(full), 60_000, memo = "กองทุน", receiver = null))
+    }
+
+    /** Whichever pots money goes into and when, the plan holds back what it planned for each, and what goes beyond that. */
+    @Test
+    fun savingsAreHeldBackPerPot() {
+        val fund = Pot(2, "กองทุน", 100_000)
+        val pots = listOf(savings to 300_000L, fund to 100_000L)
+        val p = plan.copy(target = 400_000)
+        val available = 1_500_000L - 400_000 - 100_000
+        fun left(vararg deposits: Deposit) =
+            PlanMath.status(p, emptyList(), emptyList(), emptyList(), d(2026, 12, 1), pots, deposits.toList()).today!!.left
+        assertEquals(available, left())
+        assertEquals(available, left(Deposit(1, 1, 300_000, at(d(2026, 11, 26)))))
+        assertEquals("too much in one doesn't fill the other", available - 100_000, left(Deposit(1, 1, 400_000, at(d(2026, 11, 26)))))
+        assertEquals("a pot of another plan", available - 5_000, left(Deposit(1, 3, 5_000, at(d(2026, 11, 26)))))
+        assertEquals("later than today", available, left(Deposit(1, 1, 400_000, at(d(2026, 12, 2)))))
+        assertEquals("before the period", available, left(Deposit(1, 1, 400_000, at(d(2026, 11, 24)))))
+        // In parts, whatever the order they are in.
+        val parts = arrayOf(Deposit(3, 1, 50_000, at(d(2026, 11, 30))), Deposit(1, 1, 200_000, at(d(2026, 11, 26))), Deposit(2, 1, 80_000, at(d(2026, 11, 28))))
+        assertEquals(available - 30_000, left(*parts))
+        val s = PlanMath.status(p, emptyList(), emptyList(), emptyList(), d(2026, 12, 1), pots, parts.toList())
+        assertEquals(listOf(200_000L, 80_000L, 50_000L), s.pots[0].deposits.map { it.amount })
+        assertEquals(listOf(0L, 100_000L), s.pots.map { it.due })
+        assertEquals(listOf(0L, 0L, 0L, 0L, 0L, 30_000L, 30_000L), s.days.map { it.savedExtra })
     }
 
     @Test

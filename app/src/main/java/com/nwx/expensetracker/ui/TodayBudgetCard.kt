@@ -36,6 +36,7 @@ internal fun todayWords(status: PlanStatus, day: DayBudget): TodayWords {
     val goal = when {
         saved < 0 && target > 0 -> "ขาดจากเป้า ${Money.format(-saved)}"
         saved < 0 -> "ใช้เกินแผน ${Money.format(-saved)}"
+        status.pots.isNotEmpty() && status.pots.all { it.due == 0L } && target > 0 -> "เก็บครบแล้ว ${Money.format(target)}"
         target > 0 -> "ยังเก็บได้ตามเป้า ${Money.format(target)}"
         else -> null
     }

@@ -112,6 +112,8 @@ internal object BackupCrypto {
 class Backup internal constructor(
     /** When it was made (local time, as written in the file). */
     val created: LocalDateTime?,
+    /** The database version it was made with. */
+    private val schema: Int,
     internal val tables: Map<String, List<ContentValues>>,
 ) {
     val expenseCount: Int get() = tables["expenses"]?.size ?: 0
@@ -131,26 +133,29 @@ class Backup internal constructor(
         private fun text(name: String, maxLength: Int) = Column(name, Type.TEXT, maxLength = maxLength)
 
         /**
-         * Every table and column a backup holds, as of database version 2. When a migration adds a
+         * Every table and column a backup holds, as of database version 3. When a migration adds a
          * column, add it here too; a migration that changes existing data also needs a matching
-         * change in [parse] for backups made before it.
+         * change in [replaceAll] for backups made before it.
          */
         private val TABLES: Map<String, List<Column>> = linkedMapOf(
             "categories" to listOf(
                 int("id"), text("name", MAX_CATEGORY_NAME_LENGTH), text("emoji", MAX_EMOJI_LENGTH),
                 int("color"), int("hidden"), int("sort"), int("fixed"),
             ),
-            "bills" to listOf(int("id"), text("name", Bill.MAX_NAME_LENGTH), int("amount"), int("active"), int("sort")),
+            "bills" to listOf(int("id"), text("name", PlanItem.MAX_NAME_LENGTH), int("amount"), int("active"), int("sort")),
+            "pots" to listOf(int("id"), text("name", PlanItem.MAX_NAME_LENGTH), int("amount"), int("active"), int("sort")),
             "plans" to listOf(
                 int("id"), text("start_date", 10), text("end_date", 10), text("cycle", 32),
                 int("starting_money"), int("target"), int("reserve"), text("mode", 16),
             ),
             "plan_bills" to listOf(int("plan_id"), int("bill_id"), int("planned")),
+            "plan_pots" to listOf(int("plan_id"), int("pot_id"), int("planned")),
             "expenses" to listOf(
                 int("id"), int("amount"), int("category_id"), text("note", MAX_NOTE_LENGTH), int("time"),
                 int("bill_id", nullable = true), int("excluded"),
             ),
             "incomes" to listOf(int("id"), int("amount"), int("time"), text("note", MAX_NOTE_LENGTH)),
+            "deposits" to listOf(int("id"), int("pot_id"), int("amount"), int("time"), text("note", MAX_NOTE_LENGTH)),
             "settings" to listOf(text("key", 64), text("value", 256)),
         )
 
@@ -212,7 +217,7 @@ class Backup internal constructor(
                         ContentValues().apply { columns.forEachIndexed { i, col -> put(col, row.opt(i)) } }
                     }
                 }
-                return Backup(created, tables)
+                return Backup(created, schema, tables)
             } catch (e: JSONException) {
                 throw BackupContentException("damaged content", e)
             }
@@ -245,6 +250,7 @@ class Backup internal constructor(
                 for ((table, rows) in backup.tables) {
                     for (row in rows) db.insert(table, CONFLICT_ABORT, row)
                 }
+                if (backup.schema < 3) targetsToPots(db)
                 db.setTransactionSuccessful()
             } finally {
                 db.endTransaction()

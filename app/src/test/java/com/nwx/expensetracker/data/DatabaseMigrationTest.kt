@@ -11,8 +11,9 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import java.time.LocalDate
 
-/** Upgrading must keep everything recorded with version 1.0 of the app. */
+/** Upgrading must keep everything recorded with version 1.0 of the app, and with the trial versions since. */
 @RunWith(RobolectricTestRunner::class)
 class DatabaseMigrationTest {
     private lateinit var context: Context
@@ -46,6 +47,103 @@ class DatabaseMigrationTest {
             db.execSQL("INSERT INTO expenses (id, amount, category_id, note, time) VALUES (9, 12000, 11, 'อาหารแมว, ทราย', 1764217800000)")
             db.version = 1
         }
+    }
+
+    /** A database as the trial versions with plans left it, before there were pots (schema copied from them). */
+    private fun createVersion2Database(name: String, vararg plans: String) {
+        createVersion1Database(name)
+        SQLiteDatabase.openDatabase(context.getDatabasePath(name).path, null, SQLiteDatabase.OPEN_READWRITE).use { db ->
+            db.execSQL("ALTER TABLE expenses ADD COLUMN bill_id INTEGER")
+            db.execSQL("ALTER TABLE expenses ADD COLUMN excluded INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("CREATE INDEX idx_expenses_bill ON expenses(bill_id)")
+            db.execSQL("ALTER TABLE categories ADD COLUMN fixed INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("UPDATE categories SET fixed = 1 WHERE name IN ('บิล/ค่าน้ำไฟ', 'ที่พัก')")
+            db.execSQL(
+                "CREATE TABLE bills (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, " +
+                    "amount INTEGER NOT NULL, active INTEGER NOT NULL DEFAULT 1, sort INTEGER NOT NULL DEFAULT 0)"
+            )
+            db.execSQL(
+                "CREATE TABLE plans (id INTEGER PRIMARY KEY AUTOINCREMENT, start_date TEXT NOT NULL, " +
+                    "end_date TEXT NOT NULL, cycle TEXT NOT NULL, starting_money INTEGER NOT NULL, " +
+                    "target INTEGER NOT NULL, reserve INTEGER NOT NULL DEFAULT 0, mode TEXT NOT NULL)"
+            )
+            db.execSQL(
+                "CREATE TABLE plan_bills (plan_id INTEGER NOT NULL, bill_id INTEGER NOT NULL, " +
+                    "planned INTEGER NOT NULL, PRIMARY KEY (plan_id, bill_id))"
+            )
+            db.execSQL(
+                "CREATE TABLE incomes (id INTEGER PRIMARY KEY AUTOINCREMENT, amount INTEGER NOT NULL, " +
+                    "time INTEGER NOT NULL, note TEXT NOT NULL DEFAULT '')"
+            )
+            db.execSQL("CREATE INDEX idx_incomes_time ON incomes(time)")
+            db.execSQL("CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+            db.execSQL("INSERT INTO settings (key, value) VALUES ('monthly_budget', '1200000')")
+            db.execSQL("INSERT INTO bills (id, name, amount) VALUES (4, 'ค่าเช่า', 350000)")
+            db.execSQL("INSERT INTO incomes (id, amount, time, note) VALUES (2, 200000, 1764217800000, 'งานเสริม')")
+            db.execSQL("UPDATE expenses SET bill_id = 4 WHERE id = 7")
+            db.execSQL("UPDATE expenses SET excluded = 1 WHERE id = 9")
+            for (p in plans) {
+                db.execSQL("INSERT INTO plans (id, start_date, end_date, cycle, starting_money, target, reserve, mode) VALUES ($p)")
+                db.execSQL("INSERT INTO plan_bills VALUES (${p.substringBefore(',')}, 4, 350000)")
+            }
+            db.version = 2
+        }
+    }
+
+    @Test
+    fun theTargetOfEachPlanBecomesWhatGoesIntoItsPot() {
+        createVersion2Database(
+            "trial.db",
+            "3, '2025-10-25', '2025-11-24', 'M25', 1500000, 250000, 100000, 'ROLLOVER'",
+            "5, '2025-11-25', '2025-12-24', 'G1', 1600000, 300000, 0, 'SAVE'",
+        )
+        val repo = testRepository(context, "trial.db")
+
+        val pot = Pot(1, "เงินเก็บ", 300_000)
+        assertEquals("offered for the next plan", listOf(pot), repo.plans.activePots())
+        assertEquals(listOf(pot to 300_000L), repo.plans.planPots(5))
+        assertEquals(listOf(pot to 250_000L), repo.plans.planPots(3))
+        assertEquals(emptyMap<Long, Long>(), repo.plans.putAside())
+
+        // Everything else is what it was.
+        val start = LocalDate.of(2025, 11, 25)
+        assertEquals(
+            listOf(
+                Plan(5, start, LocalDate.of(2025, 12, 24), Cycle.GovernmentSalary, 1_600_000, 300_000, 0, LeftoverMode.SAVE),
+                Plan(3, LocalDate.of(2025, 10, 25), LocalDate.of(2025, 11, 24), Cycle.Monthly(25), 1_500_000, 250_000, 100_000, LeftoverMode.ROLLOVER),
+            ),
+            repo.plans.allPlans(),
+        )
+        assertEquals(listOf(Bill(4, "ค่าเช่า", 350_000) to 350_000L), repo.plans.planBills(5))
+        assertEquals(listOf(Income(2, 200_000, 1764217800000, "งานเสริม")), repo.plans.incomes(0, Long.MAX_VALUE))
+        assertEquals(listOf(null, 4L, null), repo.allExpenses().sortedBy { it.id }.map { it.billId })
+        assertEquals(listOf(false, false, true), repo.allExpenses().sortedBy { it.id }.map { it.excluded })
+        assertEquals(1_200_000L, repo.monthlyBudget)
+
+        // Saving goes on from there.
+        repo.plans.saveDeposit(Deposit(potId = pot.id, amount = 300_000, time = 1764217800000))
+        val status = repo.plans.status(repo.plans.latest()!!, start.plusDays(3))
+        assertEquals(listOf(0L), status.pots.map { it.due })
+        assertEquals(1_600_000L + 200_000 - 350_000 - 300_000, status.forSpending)
+    }
+
+    /** Someone who stopped saving isn't asked to again; what the earlier plan saved stays what it was. */
+    @Test
+    fun aPlanWithoutATargetGetsNoPot() {
+        createVersion2Database(
+            "stopped.db",
+            "3, '2025-10-25', '2025-11-24', 'M25', 1500000, 250000, 100000, 'ROLLOVER'",
+            "5, '2025-11-25', '2025-12-24', 'M25', 1600000, 0, 0, 'ROLLOVER'",
+        )
+        val stopped = testRepository(context, "stopped.db").plans
+        assertTrue(stopped.activePots().isEmpty())
+        assertTrue(stopped.planPots(5).isEmpty())
+        assertEquals(listOf("เงินเก็บ" to 250_000L), stopped.planPots(3).map { (pot, planned) -> pot.name to planned })
+
+        createVersion2Database("never.db", "3, '2025-10-25', '2025-11-24', 'M25', 1500000, 0, 0, 'ROLLOVER'")
+        val never = testRepository(context, "never.db").plans
+        assertTrue(never.allPots().isEmpty())
+        assertEquals(1, never.allPlans().size)
     }
 
     @Test
@@ -86,10 +184,11 @@ class DatabaseMigrationTest {
     @Test
     fun newAndUpgradedDatabasesHaveTheSameSchema() {
         createVersion1Database("old.db")
-        testRepository(context, "old.db").categories()
-        testRepository(context, "new.db").categories()
+        createVersion2Database("trial.db")
+        listOf("old.db", "trial.db", "new.db").forEach { testRepository(context, it).categories() }
 
         assertEquals(schema("new.db"), schema("old.db"))
+        assertEquals(schema("new.db"), schema("trial.db"))
         assertTrue(schema("new.db").any { it.contains("CREATE TABLE plans") })
     }
 

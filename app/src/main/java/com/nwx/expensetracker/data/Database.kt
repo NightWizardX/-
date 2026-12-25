@@ -93,6 +93,7 @@ internal class ExpenseDb(context: Context, name: String?, factory: SupportSQLite
         /** Each entry upgrades by one version. Add new ones at the end; never change a released one. */
         private val MIGRATIONS: List<(SupportSQLiteDatabase, ExpenseDb) -> Unit> = listOf(
             ::migrateTo2,
+            ::migrateTo3,
         )
 
         val VERSION = MIGRATIONS.size + 1
@@ -170,6 +171,38 @@ private fun migrateTo2(db: SupportSQLiteDatabase, helper: ExpenseDb) {
     if (budget > 0) {
         db.execSQL("INSERT INTO settings (key, value) VALUES (?, ?)", arrayOf<Any>(SETTING_MONTHLY_BUDGET, budget.toString()))
     }
+}
+
+/** Savings like bills: the pots a plan puts money into, and what has gone into them. */
+private fun migrateTo3(db: SupportSQLiteDatabase, @Suppress("UNUSED_PARAMETER") helper: ExpenseDb) {
+    // As for bills, a plan copies the amounts it expects (plan_pots), and plans.target is their sum.
+    db.execSQL(
+        "CREATE TABLE pots (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, " +
+            "amount INTEGER NOT NULL, active INTEGER NOT NULL DEFAULT 1, sort INTEGER NOT NULL DEFAULT 0)"
+    )
+    db.execSQL(
+        "CREATE TABLE plan_pots (plan_id INTEGER NOT NULL, pot_id INTEGER NOT NULL, " +
+            "planned INTEGER NOT NULL, PRIMARY KEY (plan_id, pot_id))"
+    )
+    db.execSQL(
+        "CREATE TABLE deposits (id INTEGER PRIMARY KEY AUTOINCREMENT, pot_id INTEGER NOT NULL, " +
+            "amount INTEGER NOT NULL, time INTEGER NOT NULL, note TEXT NOT NULL DEFAULT '')"
+    )
+    db.execSQL("CREATE INDEX idx_deposits_time ON deposits(time)")
+    targetsToPots(db)
+}
+
+/**
+ * Plans of version 2 only had an amount to save. It becomes one pot that they all put it into, offered for
+ * new plans if the latest plan was saving. Also for a backup made with version 2, once it is restored.
+ */
+internal fun targetsToPots(db: SupportSQLiteDatabase) {
+    db.execSQL(
+        "INSERT INTO pots (name, amount, active) SELECT 'เงินเก็บ', target, " +
+            "(SELECT target > 0 FROM plans ORDER BY start_date DESC, id DESC LIMIT 1) " +
+            "FROM plans WHERE target > 0 ORDER BY start_date DESC, id DESC LIMIT 1"
+    )
+    db.execSQL("INSERT INTO plan_pots (plan_id, pot_id, planned) SELECT plans.id, pots.id, target FROM plans, pots WHERE target > 0")
 }
 
 internal const val SETTING_MONTHLY_BUDGET = "monthly_budget"

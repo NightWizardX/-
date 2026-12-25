@@ -1,10 +1,12 @@
 package com.nwx.expensetracker.ui
 
 import com.nwx.expensetracker.data.Cycle
+import com.nwx.expensetracker.data.Deposit
 import com.nwx.expensetracker.data.Expense
 import com.nwx.expensetracker.data.LeftoverMode
 import com.nwx.expensetracker.data.Plan
 import com.nwx.expensetracker.data.PlanMath
+import com.nwx.expensetracker.data.Pot
 import com.nwx.expensetracker.data.toMillis
 import org.junit.Assert.assertEquals
 import org.junit.Test
@@ -36,6 +38,21 @@ class TodayBudgetCardTest {
             listOf(BudgetLevel.FINE, "วันนี้ใช้ได้อีก", "อีก 8 วันเงินเข้า · ยังเก็บได้ตามเป้า ฿3,000 · เก็บเพิ่มแล้ว ฿400"),
             words(3, 1 to 500, 2 to 500, mode = LeftoverMode.SAVE),
         )
+    }
+
+    @Test
+    fun onceEverythingIsPutAsideItSaysSo() {
+        val plan = Plan(1, start, start.plusDays(9), Cycle.Monthly(11), 1_000_000, 300_000, 0, LeftoverMode.ROLLOVER)
+        val pots = listOf(Pot(1, "เงินเก็บ", 200_000) to 200_000L, Pot(2, "กองทุน", 100_000) to 100_000L)
+        /** What it says with so many [baht] in each pot. */
+        fun outlook(vararg baht: Long): String {
+            val deposits = baht.mapIndexed { i, b -> Deposit(potId = i + 1L, amount = b * 100, time = start.atTime(9, 0).toMillis()) }
+            return PlanMath.status(plan, emptyList(), emptyList(), emptyList(), start, pots, deposits).let { todayWords(it, it.today!!).outlook }
+        }
+        assertEquals("อีก 10 วันเงินเข้า · ยังเก็บได้ตามเป้า ฿3,000", outlook())
+        assertEquals("อีก 10 วันเงินเข้า · ยังเก็บได้ตามเป้า ฿3,000", outlook(2_000, 999))
+        assertEquals("อีก 10 วันเงินเข้า · เก็บครบแล้ว ฿3,000", outlook(2_000, 1_000))
+        assertEquals("อีก 10 วันเงินเข้า · เก็บครบแล้ว ฿3,000 · เก็บเพิ่มแล้ว ฿500", outlook(2_000, 1_500))
     }
 
     @Test

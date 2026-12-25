@@ -202,7 +202,7 @@ class DashboardScreenTest {
     fun whileAPlanRunsItsBudgetIsTheOneShown() {
         repo.monthlyBudget = 10_000 // baht 100: used up
         val plan = Plan(start = today, end = today.plusDays(9), cycle = Cycle.Monthly(31), startingMoney = 100_000, target = 0, reserve = 0, mode = LeftoverMode.ROLLOVER)
-        repo.plans.save(plan, emptyList())
+        repo.plans.save(plan, emptyList(), emptyList())
         start()
         waitFor("−฿80")
         assertTrue(isShown("วันนี้ใช้เกินงบ"))

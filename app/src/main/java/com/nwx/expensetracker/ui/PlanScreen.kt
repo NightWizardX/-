@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -17,6 +18,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -42,6 +44,8 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -72,12 +76,15 @@ import androidx.compose.ui.unit.dp
 import com.nwx.expensetracker.data.Bar
 import com.nwx.expensetracker.data.BillStatus
 import com.nwx.expensetracker.data.Cycle
+import com.nwx.expensetracker.data.Deposit
 import com.nwx.expensetracker.data.Income
 import com.nwx.expensetracker.data.LeftoverMode
 import com.nwx.expensetracker.data.MAX_NOTE_LENGTH
 import com.nwx.expensetracker.data.Money
 import com.nwx.expensetracker.data.Plan
 import com.nwx.expensetracker.data.PlanStatus
+import com.nwx.expensetracker.data.Pot
+import com.nwx.expensetracker.data.PotStatus
 import com.nwx.expensetracker.data.Repository
 import com.nwx.expensetracker.data.ThaiDate
 import com.nwx.expensetracker.data.toLocalDateTime
@@ -101,6 +108,9 @@ internal fun cycleLabel(cycle: Cycle): String = when (cycle) {
     is Cycle.Weekly -> "เงินเข้าทุกวัน" + weekDayLabel(cycle.day.value)
     Cycle.GovernmentSalary -> "เงินเข้าวันเงินเดือนข้าราชการออก"
 }
+
+/** Putting money into [pot], in words. The first pot is just called savings, which there is no need to say twice. */
+internal fun savingInto(pot: Pot): String = if (pot.name == Pot.DEFAULT_NAME) "เก็บเงิน" else "เก็บเงิน: ${pot.name}"
 
 /** What a finished (or, while it runs, the current) period saves, against its target. */
 internal fun savedText(status: PlanStatus): String {
@@ -133,7 +143,7 @@ internal fun PlanInviteCard(onStart: () -> Unit, onDismiss: () -> Unit) {
                 IconButton(onClick = onDismiss) { Icon(Icons.Filled.Close, contentDescription = "ไม่ต้องแสดงอีก") }
             }
             Text(
-                "บอกเงินที่มี วันเงินเข้า บิล และเป้าที่อยากเก็บ แอปจะบอกทุกวันว่าใช้ได้อีกเท่าไร " +
+                "บอกเงินที่มี วันเงินเข้า บิล และเงินที่อยากเก็บ แอปจะบอกทุกวันว่าใช้ได้อีกเท่าไร " +
                     "ถ้าไม่ใช้เกินงบของแต่ละวัน สิ้นรอบจะเก็บได้ตามเป้า",
                 style = MaterialTheme.typography.bodyMedium,
                 modifier = Modifier.padding(end = 16.dp),
@@ -196,10 +206,12 @@ private class PlanScreenData(
     /** It is the latest plan, so a new period can follow it. */
     val isLatest: Boolean,
     val history: List<PlanStatus>,
+    /** All that was ever put into each pot, by its id; empty for an earlier plan, whose page is about that period. */
+    val putAside: Map<Long, Long>,
 )
 
 /**
- * One budget plan: today's budget, each day's limit against what was spent, bills, money in, and
+ * One budget plan: today's budget, savings, each day's limit against what was spent, bills, money in, and
  * (for the current plan) the periods before it. [planId]: null = the current plan.
  */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -226,12 +238,16 @@ fun PlanScreen(
                 .filter { it.id != plan?.id && it.end.isBefore(today) }
                 .take(12)
                 .map { repo.plans.status(it, today) },
+            putAside = if (planId != null) emptyMap() else repo.plans.putAside(),
         )
     }
     var menu by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
     var addingIncome by rememberSaveable { mutableStateOf(false) }
     var deletingIncome by remember { mutableStateOf<Income?>(null) }
+    /** The pot that money was put into, or [ANY_POT] to choose one; null while not asking. */
+    var puttingAside by rememberSaveable { mutableStateOf<Long?>(null) }
+    var deletingDeposit by remember { mutableStateOf<Deposit?>(null) }
 
     val scroll = rememberScrollState()
 
@@ -280,10 +296,15 @@ fun PlanScreen(
                 onEdit = { onEdit(d.status.plan.id) },
                 onAddIncome = { addingIncome = true },
                 onDeleteIncome = { deletingIncome = it },
+                onPutAside = { puttingAside = it?.pot?.id ?: ANY_POT },
+                onDeleteDeposit = { deletingDeposit = it },
                 onOpenPlan = onOpenPlan,
             )
         }
     }
+
+    /** Now, or noon of an earlier day. */
+    fun timeOn(date: LocalDate): Long = LocalDateTime.of(date, if (date == today) LocalTime.now() else LocalTime.NOON).toMillis()
 
     val status = data?.status
     if (addingIncome && status != null) {
@@ -295,7 +316,7 @@ fun PlanScreen(
             onDismiss = { addingIncome = false },
             onSave = { amount, date, note ->
                 addingIncome = false
-                val time = LocalDateTime.of(date, if (date == today) LocalTime.now() else LocalTime.NOON).toMillis()
+                val time = timeOn(date)
                 scope.launch {
                     val saved = trySave { repo.plans.saveIncome(Income(amount = amount, time = time, note = note)) }
                     Toast.makeText(context, if (saved) "บันทึกเงินเข้า ${Money.format(amount)} แล้ว" else SAVE_FAILED, Toast.LENGTH_SHORT).show()
@@ -304,20 +325,58 @@ fun PlanScreen(
         )
     }
 
-    deletingIncome?.let { income ->
-        AlertDialog(
-            onDismissRequest = { deletingIncome = null },
-            title = { Text("ลบเงินเข้า ${Money.format(income.amount)}?") },
-            text = { Text("งบของแต่ละวันจะคิดใหม่โดยไม่มีเงินก้อนนี้") },
-            confirmButton = {
-                TextButton(onClick = {
-                    deletingIncome = null
-                    scope.launch {
-                        if (!trySave { repo.plans.deleteIncome(income.id) }) Toast.makeText(context, DELETE_FAILED, Toast.LENGTH_LONG).show()
-                    }
-                }) { Text("ลบ", color = MaterialTheme.colorScheme.error) }
+    val pots = status?.pots.orEmpty().filter { puttingAside == ANY_POT || it.pot.id == puttingAside }
+    if (pots.isNotEmpty() && status != null) {
+        DepositDialog(
+            pots = pots,
+            finished = status.finished,
+            today = today,
+            from = status.plan.start,
+            to = minOf(today, status.plan.end),
+            onDismiss = { puttingAside = null },
+            onSave = { pot, amount, date ->
+                puttingAside = null
+                val deposit = Deposit(potId = pot.id, amount = amount, time = timeOn(date))
+                scope.launch {
+                    val saved = trySave { repo.plans.saveDeposit(deposit) }
+                    Toast.makeText(context, if (saved) "บันทึกเงินเก็บ ${Money.format(amount)} แล้ว" else SAVE_FAILED, Toast.LENGTH_SHORT).show()
+                }
             },
-            dismissButton = { TextButton(onClick = { deletingIncome = null }) { Text("ยกเลิก") } },
+        )
+    }
+
+    /** Asks before something is taken out of the plan again. */
+    @Composable
+    fun DeleteDialog(title: String, text: String, onClose: () -> Unit, delete: () -> Unit) = AlertDialog(
+        onDismissRequest = onClose,
+        title = { Text(title) },
+        text = { Text(text) },
+        confirmButton = {
+            TextButton(onClick = {
+                onClose()
+                scope.launch {
+                    if (!trySave { delete() }) Toast.makeText(context, DELETE_FAILED, Toast.LENGTH_LONG).show()
+                }
+            }) { Text("ลบ", color = MaterialTheme.colorScheme.error) }
+        },
+        dismissButton = { TextButton(onClick = onClose) { Text("ยกเลิก") } },
+    )
+
+    deletingIncome?.let { income ->
+        DeleteDialog(
+            title = "ลบเงินเข้า ${Money.format(income.amount)}?",
+            text = "งบของแต่ละวันจะคิดใหม่โดยไม่มีเงินก้อนนี้",
+            onClose = { deletingIncome = null },
+            delete = { repo.plans.deleteIncome(income.id) },
+        )
+    }
+
+    deletingDeposit?.let { deposit ->
+        DeleteDialog(
+            title = "ลบเงินเก็บ ${Money.format(deposit.amount)}?",
+            text = "ยอดที่เก็บแล้วและงบของแต่ละวันจะคิดใหม่โดยไม่มีเงินก้อนนี้",
+            onClose = { deletingDeposit = null },
+            delete = { repo.plans.deleteDeposit(deposit.id) },
         )
     }
 
@@ -325,7 +384,7 @@ fun PlanScreen(
         AlertDialog(
             onDismissRequest = { confirmDelete = false },
             title = { Text("ลบแผนรอบ ${planRange(status.plan)}?") },
-            text = { Text("ลบเฉพาะแผน (เงินตั้งต้น บิล และเป้าของรอบนี้) รายจ่ายและเงินเข้าที่บันทึกไว้ยังอยู่ครบ") },
+            text = { Text("ลบเฉพาะแผน (เงินตั้งต้น บิล และเงินที่จะเก็บของรอบนี้) รายจ่าย เงินเข้า และเงินที่เก็บแล้วยังอยู่ครบ") },
             confirmButton = {
                 TextButton(onClick = {
                     confirmDelete = false
@@ -357,7 +416,7 @@ private fun NoPlanYet(modifier: Modifier, onNewPlan: () -> Unit) {
         Text("ยังไม่มีแผนเก็บเงิน", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
         Spacer(Modifier.height(8.dp))
         Text(
-            "บอกเงินที่มีตอนนี้ วันเงินเข้า บิล และเป้าที่อยากเก็บ แอปจะคิดให้ว่าแต่ละวันใช้ได้เท่าไร " +
+            "บอกเงินที่มีตอนนี้ วันเงินเข้า บิล และเงินที่อยากเก็บ แอปจะคิดให้ว่าแต่ละวันใช้ได้เท่าไร " +
                 "ถ้าไม่ใช้เกินงบของแต่ละวัน สิ้นรอบจะเก็บได้ตามเป้า",
             textAlign = TextAlign.Center,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -378,6 +437,9 @@ private fun PlanDetails(
     onEdit: () -> Unit,
     onAddIncome: () -> Unit,
     onDeleteIncome: (Income) -> Unit,
+    /** Null: into a pot still to be chosen. */
+    onPutAside: (PotStatus?) -> Unit,
+    onDeleteDeposit: (Deposit) -> Unit,
     onOpenPlan: (Long) -> Unit,
 ) {
     val plan = status.plan
@@ -415,7 +477,7 @@ private fun PlanDetails(
         if (day != null && day.left < 0) {
             SectionCard(title = "ทางเลือกตอนนี้") {
                 Text(
-                    "บันทึกเงินเข้าถ้ามี หรือปรับเป้าและเงินสำรองของรอบนี้ แล้วแอปจะคิดงบของวันที่เหลือให้ใหม่",
+                    "บันทึกเงินเข้าถ้ามี หรือปรับเงินเก็บและเงินสำรองของรอบนี้ แล้วแอปจะคิดงบของวันที่เหลือให้ใหม่",
                     style = MaterialTheme.typography.bodyMedium,
                 )
                 Spacer(Modifier.height(8.dp))
@@ -425,6 +487,8 @@ private fun PlanDetails(
                 }
             }
         }
+
+        SavingsCard(status, data.putAside, today, onPutAside = onPutAside, onDelete = onDeleteDeposit, onEdit = onEdit)
 
         MoneyCard(status)
 
@@ -478,7 +542,11 @@ private fun PlanDetails(
                         )
                     }
                     IconButton(onClick = { onDeleteIncome(income) }) {
-                        Icon(Icons.Filled.Delete, contentDescription = "ลบเงินเข้า ${Money.format(income.amount)}")
+                        Icon(
+                            Icons.Filled.Delete,
+                            contentDescription = "ลบเงินเข้า ${Money.format(income.amount)}",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
                 }
             }
@@ -530,8 +598,8 @@ private fun MoneyCard(status: PlanStatus) {
     SectionCard(title = "เงินของรอบนี้") {
         MoneyLine("เงินตั้งต้น", Money.format(plan.startingMoney))
         if (income > 0) MoneyLine("เงินเข้าระหว่างรอบ", "+" + Money.format(income))
-        MoneyLine("บิล", "−" + Money.format(bills))
-        MoneyLine("เป้าเก็บเงิน", "−" + Money.format(plan.target))
+        if (bills > 0) MoneyLine("บิล", "−" + Money.format(bills))
+        if (plan.target > 0) MoneyLine("เงินเก็บ", "−" + Money.format(plan.target))
         if (plan.reserve > 0) MoneyLine("เงินสำรอง (ไม่แตะ)", "−" + Money.format(plan.reserve))
         HorizontalDivider(Modifier.padding(vertical = 6.dp))
         MoneyLine("ใช้ได้ทั้งรอบ", Money.format(status.forSpending), bold = true)
@@ -568,24 +636,169 @@ private fun MoneyLine(label: String, value: String, bold: Boolean = false, color
     }
 }
 
+/** A tick for what is done, an empty circle for what isn't. The text beside it says the same. */
+@Composable
+private fun DoneMark(done: Boolean) {
+    if (done) {
+        Icon(
+            Icons.Filled.CheckCircle,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.size(24.dp),
+        )
+    } else {
+        Box(
+            Modifier
+                .padding(2.dp)
+                .size(20.dp)
+                .border(2.dp, MaterialTheme.colorScheme.outline, CircleShape)
+        )
+    }
+}
+
+/** What the period puts aside: like the bills, but ticked off here, because it isn't an expense. */
+@Composable
+private fun SavingsCard(
+    status: PlanStatus,
+    /** All that was ever put into each pot, by its id. */
+    putAside: Map<Long, Long>,
+    today: LocalDate,
+    onPutAside: (PotStatus?) -> Unit,
+    onDelete: (Deposit) -> Unit,
+    onEdit: () -> Unit,
+) {
+    val pots = status.pots
+    val due = pots.any { it.due > 0 }
+    // Nothing has come in yet that could be put aside.
+    val begun = !today.isBefore(status.plan.start)
+    SectionCard(title = "เงินเก็บของรอบนี้") {
+        if (pots.isEmpty()) {
+            Text("ยังไม่ได้ตั้งว่ารอบนี้จะเก็บเท่าไร", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (!status.finished) {
+                Spacer(Modifier.height(8.dp))
+                OutlinedButton(onClick = onEdit) { Text("ตั้งเงินเก็บ") }
+            }
+        }
+        pots.forEach { p ->
+            PotStatusRow(
+                p,
+                // The sum below is all there is to say about a single pot.
+                total = if (putAside.size > 1) putAside[p.pot.id] else null,
+                onPutAside = if (begun && p.due > 0) { { onPutAside(p) } } else null,
+                onDelete = onDelete,
+            )
+        }
+        if (due) {
+            Text(
+                "เงินส่วนนี้กันออกจากงบรายวันแล้ว โอนเข้าบัญชีเงินเก็บเมื่อไร กด \"เก็บแล้ว\"",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 6.dp),
+            )
+        }
+        if (putAside.isNotEmpty()) {
+            HorizontalDivider(Modifier.padding(vertical = 6.dp))
+            MoneyLine("เก็บแล้วรวมทุกรอบ", Money.format(putAside.values.sum()), bold = true, color = MaterialTheme.colorScheme.primary)
+        }
+        if (begun && pots.isNotEmpty() && !due) {
+            Spacer(Modifier.height(8.dp))
+            OutlinedButton(onClick = { onPutAside(null) }) {
+                Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("เก็บเพิ่ม")
+            }
+        }
+    }
+}
+
+@Composable
+private fun PotStatusRow(
+    p: PotStatus,
+    /** All that was ever put into it; null to leave that out. */
+    total: Long?,
+    onPutAside: (() -> Unit)?,
+    onDelete: (Deposit) -> Unit,
+) {
+    val done = p.due == 0L
+    val single = p.deposits.singleOrNull()?.takeIf { done }
+    val state = listOfNotNull(
+        when {
+            single != null -> "เก็บแล้ว ${ThaiDate.dayMonth(single.day())}"
+            p.deposits.isEmpty() -> "ยังไม่ได้เก็บ"
+            done -> "เก็บแล้ว ${p.deposits.size} ครั้ง"
+            else -> "เก็บแล้ว ${Money.format(p.putAside)}"
+        },
+        "เหลืออีก ${Money.format(p.due)}".takeIf { !done && p.deposits.isNotEmpty() },
+        "ตั้งไว้ ${Money.format(p.planned)}".takeIf { done && p.planned > 0 && p.putAside != p.planned },
+        total?.let { "สะสม ${Money.format(it)}" },
+        single?.note?.ifBlank { null },
+    ).joinToString(" · ")
+    val small = MaterialTheme.typography.bodySmall
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+
+    // The empty circle asks for a tap as much as the button does.
+    val tick = if (onPutAside == null) Modifier.semantics(mergeDescendants = true) {}
+    else Modifier.clip(RoundedCornerShape(12.dp)).clickable(onClickLabel = "เก็บแล้ว", onClick = onPutAside)
+    Row(tick.padding(vertical = 6.dp)) {
+        DoneMark(done)
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(p.pot.name, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+                Text(Money.format(if (done) p.putAside else p.planned), fontWeight = FontWeight.SemiBold)
+            }
+            when {
+                single != null -> DepositRow(p, single, state, onDelete)
+                // The button is below the amount, and below the words too where they leave no room beside them.
+                onPutAside != null -> FlowRow(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    itemVerticalAlignment = Alignment.CenterVertically,
+                ) {
+                    FactsText(state, style = small, color = muted)
+                    FilledTonalButton(
+                        onClick = onPutAside,
+                        modifier = Modifier.weight(1f).wrapContentWidth(Alignment.End).width(IntrinsicSize.Max),
+                    ) { Text("เก็บแล้ว") }
+                }
+                else -> FactsText(state, style = small, color = muted)
+            }
+            if (single == null) {
+                p.deposits.forEach { d ->
+                    val facts = listOfNotNull(ThaiDate.dayMonth(d.day()), Money.format(d.amount), d.note.ifBlank { null })
+                    DepositRow(p, d, facts.joinToString(" · "), onDelete)
+                }
+            }
+        }
+    }
+}
+
+/** What there is to say about money put aside, and a way to take that back. */
+@Composable
+private fun DepositRow(p: PotStatus, deposit: Deposit, facts: String, onDelete: (Deposit) -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        FactsText(
+            facts,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.weight(1f),
+        )
+        IconButton(onClick = { onDelete(deposit) }) {
+            Icon(
+                Icons.Filled.Delete,
+                contentDescription = "ลบ${p.pot.name} ${Money.format(deposit.amount)} ${ThaiDate.dayMonth(deposit.day())}",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+private fun Deposit.day(): LocalDate = time.toLocalDateTime().toLocalDate()
+
 @Composable
 private fun BillStatusRow(b: BillStatus) {
     Row(Modifier.padding(vertical = 6.dp).semantics(mergeDescendants = true) {}, verticalAlignment = Alignment.CenterVertically) {
-        if (b.isPaid) {
-            Icon(
-                Icons.Filled.CheckCircle,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(24.dp),
-            )
-        } else {
-            Box(
-                Modifier
-                    .padding(2.dp)
-                    .size(20.dp)
-                    .border(2.dp, MaterialTheme.colorScheme.outline, CircleShape)
-            )
-        }
+        DoneMark(b.isPaid)
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f).padding(end = 8.dp)) {
             Text(b.bill.name, fontWeight = FontWeight.Medium)
@@ -598,6 +811,94 @@ private fun BillStatusRow(b: BillStatus) {
             )
         }
         Text(Money.format(if (b.isPaid) b.paid else b.planned), fontWeight = FontWeight.SemiBold)
+    }
+}
+
+/** Stands for no pot in particular: the dialog asks which. No pot has this id. */
+private const val ANY_POT = 0L
+
+/** Money put into one of [pots], on a day from [from] to [to]. What the plan holds back for it is filled in. */
+@Composable
+private fun DepositDialog(
+    pots: List<PotStatus>,
+    /** The period is over: nothing changes in its daily budget any more. */
+    finished: Boolean,
+    today: LocalDate,
+    from: LocalDate,
+    to: LocalDate,
+    onDismiss: () -> Unit,
+    onSave: (pot: Pot, amount: Long, date: LocalDate) -> Unit,
+) {
+    var chosen by rememberSaveable { mutableLongStateOf(pots.first().pot.id) }
+    val pot = pots.firstOrNull { it.pot.id == chosen } ?: pots.first()
+    val due = pot.due
+    val amountField = rememberTextFieldState(if (due > 0) Money.input(due) else "")
+    var day by rememberSaveable { mutableLongStateOf(to.toEpochDay()) }
+    val date = LocalDate.ofEpochDay(day)
+    var picking by remember { mutableStateOf(false) }
+    val amount = Money.parse(amountField.text.toString())
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (due > 0) savingInto(pot.pot) else "เก็บเพิ่ม") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (pots.size > 1) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        pots.forEach { p ->
+                            FilterChip(
+                                selected = p == pot,
+                                onClick = { chosen = p.pot.id },
+                                label = { Text(p.pot.name, modifier = CHIP_TEXT) },
+                            )
+                        }
+                    }
+                }
+                OutlinedTextField(
+                    state = amountField,
+                    inputTransformation = MoneyInput,
+                    lineLimits = TextFieldLineLimits.SingleLine,
+                    label = { Text("จำนวนเงิน (บาท)") },
+                    prefix = { Text("฿ ") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                )
+                AssistChip(
+                    onClick = { picking = true },
+                    label = { Text(ThaiDate.relative(date, today), modifier = CHIP_TEXT) },
+                    leadingIcon = { Icon(Icons.Filled.DateRange, contentDescription = null, modifier = Modifier.size(AssistChipDefaults.IconSize)) },
+                )
+                if (!finished) {
+                    val beyond = (amount ?: 0L) - due
+                    Text(
+                        when {
+                            due == 0L -> "มากกว่าที่ตั้งไว้ งบรายวันอาจลดลง"
+                            beyond > 0 -> "เกินที่กันไว้ ${Money.format(beyond)} งบรายวันอาจลดลง"
+                            else -> "เงินก้อนนี้กันไว้แล้ว งบรายวันไม่เปลี่ยน"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(enabled = amount != null, onClick = { amount?.let { onSave(pot.pot, it, date) } }) { Text("เก็บแล้ว") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("ยกเลิก") } },
+    )
+
+    if (picking) {
+        DayDialog(
+            day = date,
+            onDismiss = { picking = false },
+            onPicked = {
+                day = it.toEpochDay()
+                picking = false
+            },
+            title = "วันที่เก็บเงิน",
+            from = from,
+            to = to,
+        )
     }
 }
 

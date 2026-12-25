@@ -124,12 +124,18 @@ class Repository internal constructor(context: Context, private val helper: Expe
 
     fun expense(id: Long): Expense? = readExpenses("WHERE id = ?", arrayOf(id.toString())).firstOrNull()
 
-    /** Another expense of [amount] within two minutes of [time]: probably the same payment. */
-    fun similarExpense(amount: Long, time: Long, exceptId: Long): Expense? =
-        readExpenses(
-            "WHERE amount = ? AND time BETWEEN ? AND ? AND id != ?",
-            arrayOf(amount.toString(), (time - 120_000).toString(), (time + 120_000).toString(), exceptId.toString()),
-        ).firstOrNull()
+    /**
+     * Another expense than [exceptId], or money put into a pot, of [amount] within two minutes of [time]:
+     * probably the same payment.
+     */
+    fun similar(amount: Long, time: Long, exceptId: Long): Recorded? {
+        val same = arrayOf(amount.toString(), (time - 120_000).toString(), (time + 120_000).toString())
+        return helper.readableDatabase.rawQuery(
+            "SELECT amount, time FROM expenses WHERE amount = ? AND time BETWEEN ? AND ? AND id != ? " +
+                "UNION ALL SELECT amount, time FROM deposits WHERE amount = ? AND time BETWEEN ? AND ? LIMIT 1",
+            arrayOf(*same, exceptId.toString(), *same),
+        ).use { if (it.moveToFirst()) Recorded(it.getLong(0), it.getLong(1)) else null }
+    }
 
     /** The category of the latest expense whose note mentions [text] (say, a slip's receiver). */
     fun categoryForNote(text: String): Long? {

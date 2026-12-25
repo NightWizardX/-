@@ -81,10 +81,13 @@ import com.nwx.expensetracker.data.Bank
 import com.nwx.expensetracker.data.Bill
 import com.nwx.expensetracker.data.BudgetImpact
 import com.nwx.expensetracker.data.Category
+import com.nwx.expensetracker.data.Deposit
 import com.nwx.expensetracker.data.Expense
 import com.nwx.expensetracker.data.MAX_NOTE_LENGTH
 import com.nwx.expensetracker.data.Money
 import com.nwx.expensetracker.data.PlanMath
+import com.nwx.expensetracker.data.Pot
+import com.nwx.expensetracker.data.Recorded
 import com.nwx.expensetracker.data.Repository
 import com.nwx.expensetracker.data.SlipInfo
 import com.nwx.expensetracker.data.SlipReadException
@@ -127,8 +130,31 @@ private val SlipSaver = listSaver<SlipInfo?, String>(
     },
 )
 
-/** The plan's bills that an expense on the chosen day can pay, and whether a plan covers that day. */
-private class BudgetChoices(val hasPlan: Boolean, val planBills: List<Bill>, val allBills: List<Bill>)
+/** What an entry's money is for. At most one of these is set; none is ordinary spending. */
+internal data class Purpose(
+    /** Pays this bill: it comes out of the bill's money. */
+    val billId: Long? = null,
+    /** Goes into this pot: it is saved, and no expense. */
+    val potId: Long? = null,
+    /** Left out of the daily budget. */
+    val excluded: Boolean = false,
+) {
+    val isSpending: Boolean get() = this == Purpose()
+}
+
+private val PurposeSaver = listSaver<Purpose, Any?>(
+    save = { listOf(it.billId, it.potId, it.excluded) },
+    restore = { (bill, pot, excluded) -> Purpose(bill as Long?, pot as Long?, excluded as Boolean) },
+)
+
+/** The bills and pots of the plan that covers the chosen day, if any does, and all there are. */
+private class BudgetChoices(
+    val hasPlan: Boolean,
+    val planBills: List<Bill>,
+    val allBills: List<Bill>,
+    val planPots: List<Pot>,
+    val allPots: List<Pot>,
+)
 
 /**
  * [slipUri]: a slip image to read as soon as the screen opens (picked on the dashboard or shared from another app).
@@ -158,10 +184,9 @@ fun EditExpenseScreen(
     var dateTime by rememberSaveable(stateSaver = LocalDateTimeSaver) {
         mutableStateOf(LocalDateTime.of(defaultDate, LocalTime.now().withSecond(0).withNano(0)))
     }
-    // Which bill this pays (it then comes out of the bill's money), or left out of the daily budget.
-    var billId by rememberSaveable { mutableStateOf<Long?>(null) }
-    var excluded by rememberSaveable { mutableStateOf(false) }
-    var billFromSlip by remember { mutableStateOf(false) }
+    var purpose by rememberSaveable(stateSaver = PurposeSaver) { mutableStateOf(Purpose()) }
+    val isSavings = purpose.potId != null
+    var purposeFromSlip by remember { mutableStateOf(false) }
     var showDate by remember { mutableStateOf(false) }
     var showTime by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
@@ -176,14 +201,20 @@ fun EditExpenseScreen(
     var slipNote by rememberSaveable { mutableStateOf("") }
     var slipUriRead by rememberSaveable { mutableStateOf(slipUri == null) }
     var reading by remember { mutableStateOf<Job?>(null) }
-    var duplicate by remember { mutableStateOf<Expense?>(null) }
+    var duplicate by remember { mutableStateOf<Recorded?>(null) }
 
     val categories by rememberData<List<Category>?>(null) { repo.categories() }
     val version by repo.changes.collectAsState()
     val expenseDate = dateTime.toLocalDate()
     val budget by rememberData<BudgetChoices?>(null, expenseDate, version) {
         val plan = repo.plans.planOn(expenseDate)
-        BudgetChoices(plan != null, plan?.let { p -> repo.plans.planBills(p.id).map { it.first } }.orEmpty(), repo.plans.allBills())
+        BudgetChoices(
+            hasPlan = plan != null,
+            planBills = plan?.let { p -> repo.plans.planBills(p.id).map { it.first } }.orEmpty(),
+            allBills = repo.plans.allBills(),
+            planPots = plan?.let { p -> repo.plans.planPots(p.id).map { it.first } }.orEmpty(),
+            allPots = repo.plans.allPots(),
+        )
     }
     // The expense as it is saved now, so the budget warning replaces it instead of counting it twice.
     val original by rememberData<Expense?>(null, expenseId) { expenseId?.let { repo.expense(it) } }
@@ -203,8 +234,7 @@ fun EditExpenseScreen(
             categoryId = e.categoryId
             noteField.setTextAndPlaceCursorAtEnd(e.note)
             dateTime = e.time.toLocalDateTime()
-            billId = e.billId
-            excluded = e.excluded
+            purpose = Purpose(billId = e.billId, excluded = e.excluded)
             loaded = true
         } else if (slipUri == null) {
             delay(150)
@@ -236,19 +266,20 @@ fun EditExpenseScreen(
         val earlier = readData { listOfNotNull(info.memo, info.receiver).firstNotNullOfOrNull { repo.categoryForNote(it) } }
         val named = info.memo?.let { m -> categories.orEmpty().firstOrNull { !it.hidden && it.name.length >= 2 && it.name in m }?.id }
         (earlier ?: named)?.let { categoryId = it }
-        // A slip that pays one of the plan's unpaid bills (its name is in the slip, or it is the only
-        // bill of exactly this amount) is marked as paying it; the chip shows it and can undo it.
-        if (billId == null && !excluded) {
+        // A slip that pays one of the plan's bills or fills one of its pots is marked as doing so; the chip
+        // shows it and can undo it.
+        if (purpose.isSpending) {
             val date = dateTime.toLocalDate()
-            val bill = readData {
-                repo.plans.planOn(date)?.let { plan ->
-                    PlanMath.suggestBill(repo.plans.status(plan, date).bills, info.amount, listOfNotNull(info.memo, info.receiver))
-                }
+            val item = readData {
+                repo.plans.planOn(date)?.let { repo.plans.status(it, date) }
+                    ?.let { PlanMath.suggest(it.bills + it.pots, info.amount, info.memo, info.receiver) }
             }
-            if (bill != null) {
-                billId = bill.id
-                billFromSlip = true
+            purpose = when (item) {
+                is Bill -> Purpose(billId = item.id)
+                is Pot -> Purpose(potId = item.id)
+                null -> purpose
             }
+            purposeFromSlip = item != null
         }
         slip = info
     }
@@ -284,28 +315,30 @@ fun EditExpenseScreen(
     LaunchedEffect(slip, amountText, dateTime) {
         val amount = Money.parse(amountText)
         duplicate = if (slip == null || amount == null) null else readData {
-            repo.similarExpense(amount, dateTime.toMillis(), expenseId ?: 0L)
+            repo.similar(amount, dateTime.toMillis(), expenseId ?: 0L)
         }
     }
 
     // What is left of today's budget, and how this entry changes it: shown under the amount from the start, so
     // that nothing moves while typing.
     var impact by remember { mutableStateOf<BudgetImpact?>(null) }
-    LaunchedEffect(amountText, dateTime, billId, excluded, original, loaded, today) {
+    LaunchedEffect(amountText, dateTime, purpose, original, loaded, today) {
         if (!loaded || (expenseId != null && original == null)) return@LaunchedEffect
-        val draft = Money.parse(amountText)?.let { amount ->
-            delay(200)
-            Expense(
-                id = expenseId ?: 0L,
-                amount = amount,
-                categoryId = categoryId,
-                note = "",
-                time = dateTime.toMillis(),
-                billId = billId,
-                excluded = excluded,
-            )
+        val amount = Money.parse(amountText)
+        if (amount == null) {
+            impact = readData { repo.plans.impact(today, original, original) }
+            return@LaunchedEffect
         }
-        impact = readData { repo.plans.impact(today, original, draft ?: original) }
+        delay(200)
+        val time = dateTime.toMillis()
+        val (billId, potId, excluded) = purpose
+        impact = readData {
+            if (potId != null) {
+                repo.plans.impact(today, original, null, Deposit(potId = potId, amount = amount, time = time))
+            } else {
+                repo.plans.impact(today, original, Expense(expenseId ?: 0L, amount, categoryId, "", time, billId, excluded))
+            }
+        }
     }
 
     fun save() {
@@ -315,27 +348,27 @@ fun EditExpenseScreen(
             refusedAmount = amountText
             return
         }
-        if (categoryId == 0L) {
+        val (billId, potId, excluded) = purpose
+        if (potId == null && categoryId == 0L) {
             Toast.makeText(context, "กรุณาเลือกหมวดหมู่", Toast.LENGTH_SHORT).show()
             return
         }
-        val expense = Expense(
-            id = expenseId ?: 0L,
-            amount = amount,
-            categoryId = categoryId,
-            note = noteField.text.trim().toString(),
-            time = dateTime.toMillis(),
-            billId = billId,
-            excluded = excluded,
-        )
+        val note = noteField.text.trim().toString()
+        val time = dateTime.toMillis()
+        val category = categoryId
         saving = true
         scope.launch {
-            val saved = trySave {
-                repo.saveExpense(expense)
-                repo.lastCategoryId = expense.categoryId
+            val done = trySave {
+                if (potId != null) {
+                    repo.plans.saveDeposit(Deposit(potId = potId, amount = amount, time = time, note = note), insteadOf = expenseId)
+                } else {
+                    repo.saveExpense(Expense(expenseId ?: 0L, amount, category, note, time, billId, excluded))
+                    repo.lastCategoryId = category
+                }
             }
-            if (saved) {
-                Toast.makeText(context, "บันทึก ${Money.format(amount)} แล้ว", Toast.LENGTH_SHORT).show()
+            if (done) {
+                val what = if (potId != null) "บันทึกเงินเก็บ" else "บันทึก"
+                Toast.makeText(context, "$what ${Money.format(amount)} แล้ว", Toast.LENGTH_SHORT).show()
                 onDone()
             } else {
                 saving = false // the form stays as it is, to try again
@@ -347,7 +380,7 @@ fun EditExpenseScreen(
     val scroll = rememberScrollState()
 
     AppScreen(
-        title = if (isNew) "บันทึกรายจ่าย" else "แก้ไขรายจ่าย",
+        title = if (!isNew) "แก้ไขรายจ่าย" else if (isSavings) "บันทึกเงินเก็บ" else "บันทึกรายจ่าย",
         onBack = onDone,
         scrolled = { scroll.canScrollBackward },
         actions = {
@@ -365,7 +398,9 @@ fun EditExpenseScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(56.dp),
-                ) { Text("บันทึก", style = MaterialTheme.typography.titleMedium) }
+                ) {
+                    Text(if (isSavings && !isNew) "เปลี่ยนเป็นเงินเก็บ" else "บันทึก", style = MaterialTheme.typography.titleMedium)
+                }
             }
         },
     ) { padding ->
@@ -416,7 +451,7 @@ fun EditExpenseScreen(
                     )
                 }
             }
-            val note = if (amountError) NO_AMOUNT to true else impact?.let { budgetNote(it, billId != null, excluded) }
+            val note = if (amountError) NO_AMOUNT to true else impact?.let { budgetNote(it, purpose) }
             note?.let { (text, warn) ->
                 FactsText(
                     text,
@@ -430,14 +465,21 @@ fun EditExpenseScreen(
             if (slipButton && stacked) SlipButton(::pickSlip, wide = true, modifier = Modifier.fillMaxWidth())
 
             val choosable = categories?.filter { !it.hidden || it.id == categoryId }
-            if (choosable?.isEmpty() == true) {
+            if (choosable?.isEmpty() == true && !isSavings) {
                 Text(
                     "ไม่มีหมวดหมู่ให้เลือก เพิ่มหรือเลิกซ่อนได้ที่ ตั้งค่า > จัดการหมวดหมู่",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.error,
                 )
             }
-            CategoryGrid(choosable.orEmpty(), categoryId, onSelect = { categoryId = it })
+            AnimatedVisibility(!isSavings) { CategoryGrid(choosable.orEmpty(), categoryId, onSelect = { categoryId = it }) }
+            if (isSavings) {
+                Text(
+                    "เงินเก็บไม่นับเป็นรายจ่าย ดูว่าเก็บแล้วเท่าไรได้ที่หน้าแผนเก็บเงิน",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
 
             Column {
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -449,24 +491,23 @@ fun EditExpenseScreen(
                         onTime = { showTime = true },
                     )
                     val choices = budget
-                    if (choices != null && (choices.hasPlan || billId != null || excluded)) {
+                    if (choices != null && (choices.hasPlan || !purpose.isSpending)) {
                         BudgetChip(
-                            // The plan's bills, and the bill this already pays if that one isn't in the plan.
-                            bills = choices.planBills + choices.allBills.filter { b -> b.id == billId && choices.planBills.none { it.id == b.id } },
-                            billId = billId,
-                            excluded = excluded,
+                            // The plan's, and the one already chosen if that isn't in the plan.
+                            bills = choices.allBills.filter { it.id == purpose.billId || it in choices.planBills },
+                            pots = choices.allPots.filter { it.id == purpose.potId || it in choices.planPots },
+                            purpose = purpose,
                             isToday = expenseDate == today,
-                            onChoose = { bill, leaveOut ->
-                                billId = bill
-                                excluded = leaveOut
-                                billFromSlip = false
+                            onChoose = {
+                                purpose = it
+                                purposeFromSlip = false
                             },
                         )
                     }
                 }
-                if (billId != null && billFromSlip) {
+                if (purposeFromSlip) {
                     Text(
-                        "เลือกบิลนี้ให้จากสลิป ถ้าไม่ใช่ แตะเพื่อเปลี่ยน",
+                        "เลือก${if (isSavings) "เงินเก็บ" else "บิล"}นี้ให้จากสลิป ถ้าไม่ใช่ แตะเพื่อเปลี่ยน",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -540,9 +581,9 @@ private const val NO_AMOUNT = "กรุณาใส่จำนวนเงิ�
 
 /**
  * The line under the amount: how this entry changes today's budget, or what is left of that while it changes
- * nothing. Second: whether it is a warning. [paysBill], [excluded]: why it may not change anything.
+ * nothing, which its [purpose] may be the reason for. Second: whether it is a warning.
  */
-internal fun budgetNote(impact: BudgetImpact, paysBill: Boolean, excluded: Boolean): Pair<String, Boolean> {
+internal fun budgetNote(impact: BudgetImpact, purpose: Purpose): Pair<String, Boolean> {
     val before = impact.before
     val after = impact.after
     val unchanged = after.limit == before.limit && after.spent == before.spent
@@ -550,8 +591,9 @@ internal fun budgetNote(impact: BudgetImpact, paysBill: Boolean, excluded: Boole
     return when {
         unchanged && after.remaining < 0 -> "วันนี้ใช้เกินงบแล้ว ${Money.format(-after.remaining)}" to true
         unchanged -> when {
-            paysBill -> "ใช้เงินที่กันไว้ให้บิล วันนี้ยังใช้ได้อีก "
-            excluded -> "ไม่นับในงบ วันนี้ยังใช้ได้อีก "
+            purpose.billId != null -> "ใช้เงินที่กันไว้ให้บิล วันนี้ยังใช้ได้อีก "
+            purpose.potId != null -> "เก็บจากเงินที่กันไว้ วันนี้ยังใช้ได้อีก "
+            purpose.excluded -> "ไม่นับในงบ วันนี้ยังใช้ได้อีก "
             else -> "วันนี้ใช้ได้อีก "
         } + Money.format(after.remaining) to false
         after.remaining < 0 -> "เกินงบวันนี้ ${Money.format(-after.remaining)} · " + when (tomorrow) {
@@ -560,7 +602,7 @@ internal fun budgetNote(impact: BudgetImpact, paysBill: Boolean, excluded: Boole
             else -> "พรุ่งนี้ใช้ได้ ${Money.format(tomorrow)}"
         } to true
         after.spent != before.spent -> "หลังบันทึก วันนี้ใช้ได้อีก ${Money.format(after.remaining)}" to false
-        // An expense of an earlier day, or a bill that costs more than was put aside for it.
+        // An expense of an earlier day, or more for a bill or a pot than the plan holds back for it.
         else -> "งบวันนี้ ${Money.format(before.limit)} → ${Money.format(after.limit)}" to (after.limit < before.limit)
     }
 }
@@ -578,20 +620,19 @@ private fun WhenChip(dateTime: LocalDateTime, today: LocalDate, onDay: (LocalDat
     }
 }
 
-/** Whether the money is today's to spend, was put aside for a bill, or isn't part of the budget. */
+/** Whether the money is today's to spend, was held back for a bill or for saving, or isn't part of the budget. */
 @Composable
-private fun BudgetChip(bills: List<Bill>, billId: Long?, excluded: Boolean, isToday: Boolean, onChoose: (billId: Long?, excluded: Boolean) -> Unit) {
-    val counted = if (isToday) "นับในงบวันนี้" else "นับในงบรายวัน"
-    val bill = bills.firstOrNull { it.id == billId }
-    val label = when {
-        bill != null -> "จ่ายบิล: ${bill.name}"
-        excluded -> "ไม่นับในงบ"
-        else -> counted
+private fun BudgetChip(bills: List<Bill>, pots: List<Pot>, purpose: Purpose, isToday: Boolean, onChoose: (Purpose) -> Unit) {
+    val choices = buildList {
+        add(Triple(if (isToday) "นับในงบวันนี้" else "นับในงบรายวัน", null, Purpose()))
+        bills.forEach { add(Triple("จ่ายบิล: ${it.name}", "ใช้เงินที่กันไว้ให้บิลนี้", Purpose(billId = it.id))) }
+        pots.forEach { add(Triple(savingInto(it), "ใช้เงินที่กันไว้เก็บ ไม่นับเป็นรายจ่าย", Purpose(potId = it.id))) }
+        add(Triple("ไม่นับในงบ", "เช่น จ่ายบัตรเครดิตที่บันทึกตอนรูดไปแล้ว", Purpose(excluded = true)))
     }
-    MenuChip(label, standsOut = bill != null || excluded) { choice ->
-        choice(counted, null, bill == null && !excluded) { onChoose(null, false) }
-        bills.forEach { b -> choice("จ่ายบิล: ${b.name}", "ใช้เงินที่กันไว้ให้บิลนี้", b == bill) { onChoose(b.id, false) } }
-        choice("ไม่นับในงบ", "เช่น จ่ายบัตรเครดิตที่บันทึกตอนรูดไปแล้ว", excluded) { onChoose(null, true) }
+    // A bill that no longer exists counts as ordinary spending.
+    val (label, _, chosen) = choices.firstOrNull { (_, _, it) -> it == purpose } ?: choices.first()
+    MenuChip(label, standsOut = !chosen.isSpending) { choice ->
+        choices.forEach { (name, explanation, it) -> choice(name, explanation, it == chosen) { onChoose(it) } }
     }
 }
 

@@ -45,8 +45,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.nwx.expensetracker.data.Bank
-import com.nwx.expensetracker.data.Expense
 import com.nwx.expensetracker.data.Money
+import com.nwx.expensetracker.data.Recorded
 import com.nwx.expensetracker.data.SlipInfo
 import com.nwx.expensetracker.data.TIME_FORMAT
 import com.nwx.expensetracker.data.ThaiDate
@@ -206,7 +206,7 @@ internal fun SlipButton(onClick: () -> Unit, wide: Boolean, modifier: Modifier =
 
 /** What was read from the slip, and whether the same payment seems to be recorded already. */
 @Composable
-internal fun SlipCard(info: SlipInfo, duplicate: Expense?, today: LocalDate, onPickAnother: () -> Unit, modifier: Modifier = Modifier) {
+internal fun SlipCard(info: SlipInfo, duplicate: Recorded?, today: LocalDate, onPickAnother: () -> Unit, modifier: Modifier = Modifier) {
     val found = info.amount != null
     Card(
         modifier = modifier.fillMaxWidth(),

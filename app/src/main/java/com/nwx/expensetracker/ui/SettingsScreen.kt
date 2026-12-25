@@ -167,7 +167,7 @@ fun SettingsScreen(
             verticalArrangement = Arrangement.spacedBy(28.dp),
         ) {
             RowGroup("วางแผนการใช้เงิน") {
-                action("แผนเก็บเงินรายวัน", "ใส่เงินที่มี บิล และเป้าเก็บเงิน แล้วแอปจะบอกทุกวันว่าใช้ได้อีกเท่าไร", "🎯", onClick = onPlan)
+                action("แผนเก็บเงินรายวัน", "ใส่เงินที่มี บิล และเงินที่อยากเก็บ แล้วแอปจะบอกทุกวันว่าใช้ได้อีกเท่าไร", "🎯", onClick = onPlan)
                 action(
                     title = "งบต่อเดือน",
                     summary = when (val budget = savedBudget) {

@@ -42,12 +42,15 @@ class BackupTest {
         val planId = repo.plans.save(
             Plan(start = start, end = payday.periodEnd(start), cycle = payday, startingMoney = 1_500_000, target = 300_000, reserve = 100_000, mode = LeftoverMode.SAVE),
             listOf(Bill(name = "ค่าเช่า", amount = 350_000), Bill(name = "ค่าเน็ต", amount = 60_000)),
+            listOf(Pot(name = "กองทุน", amount = 200_000), Pot(name = "เงินเก็บ", amount = 100_000)),
         )
         val rent = repo.plans.planBills(planId).first { it.first.name == "ค่าเช่า" }.first
         repo.saveExpense(Expense(amount = 4_500, categoryId = 1, note = "ข้าวมันไก่, \"พิเศษ\"", time = at(start)))
         repo.saveExpense(Expense(amount = 350_000, categoryId = 6, note = "", time = at(start, 9), billId = rent.id))
         repo.saveExpense(Expense(amount = 12_000, categoryId = cat, note = "อาหารแมว", time = at(start.plusDays(1)), excluded = true))
         repo.plans.saveIncome(Income(amount = 200_000, time = at(start.plusDays(3)), note = "งานเสริม"))
+        val fund = repo.plans.activePots().first { it.name == "กองทุน" }
+        repo.plans.saveDeposit(Deposit(potId = fund.id, amount = 200_000, time = at(start.plusDays(1)), note = "งวด ธ.ค."))
         repo.monthlyBudget = 1_200_000
         return repo
     }
@@ -58,8 +61,11 @@ class BackupTest {
         repo.allExpenses(),
         repo.plans.allPlans(),
         repo.plans.allPlans().map { repo.plans.planBills(it.id) },
+        repo.plans.allPlans().map { repo.plans.planPots(it.id) },
         repo.plans.allBills(),
+        repo.plans.allPots(),
         repo.plans.incomes(0, Long.MAX_VALUE),
+        repo.plans.deposits(0, Long.MAX_VALUE),
         repo.monthlyBudget,
     )
 
@@ -120,6 +126,20 @@ class BackupTest {
             assertEquals(newer, e.newer)
         }
         assertEquals(before, snapshot(repo))
+    }
+
+    /** Version 2 of the database had an amount to save and nothing about where it went. */
+    @Test
+    fun inABackupMadeBeforeThereWerePotsTheTargetBecomesOne() {
+        val json = realJson().put("schema", 2)
+        json.getJSONObject("tables").apply { listOf("pots", "plan_pots", "deposits").forEach { remove(it) } }
+        val repo = filled() // with pots of its own, which are replaced
+        repo.restoreBackup(repo.readBackup(ByteArrayInputStream(sealedJson(json)), password))
+        val pot = repo.plans.allPots().single()
+        assertEquals(Pot(1, "เงินเก็บ", 300_000), pot)
+        assertEquals(listOf(pot to 300_000L), repo.plans.planPots(repo.plans.latest()!!.id))
+        assertEquals(emptyList<Deposit>(), repo.plans.deposits(0, Long.MAX_VALUE))
+        assertEquals(3, repo.allExpenses().size)
     }
 
     @Test

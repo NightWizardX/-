@@ -64,9 +64,9 @@ data class Plan(
     val start: LocalDate,
     val end: LocalDate,
     val cycle: Cycle,
-    /** Money available on [start], savings not included. */
+    /** Money available on [start], what was saved before not included. */
     val startingMoney: Long,
-    /** To still have at the end of the period. */
+    /** To still have at the end of the period: what the plan holds back for its [Pot]s, together. */
     val target: Long,
     /** Emergency money that stays untouched (not counted as saved). */
     val reserve: Long,
@@ -82,25 +82,76 @@ data class Plan(
     }
 }
 
-/** A bill paid every period, e.g. rent. [amount]: what it usually costs. [active]: offered for new plans. */
-data class Bill(val id: Long = 0, val name: String, val amount: Long, val active: Boolean = true) {
+/** What money is held back for in every period: a [Bill] to pay, or a [Pot] to put savings into. */
+sealed interface PlanItem {
+    val id: Long
+    val name: String
+    /** What it usually takes in a period. */
+    val amount: Long
+    /** Offered for new plans. */
+    val active: Boolean
+
     companion object {
         const val MAX_NAME_LENGTH = 40
+        /** Most bills in a plan, and most pots. */
         const val MAX_COUNT = 30
+    }
+}
+
+/** A bill paid every period, e.g. rent. */
+data class Bill(
+    override val id: Long = 0,
+    override val name: String,
+    override val amount: Long,
+    override val active: Boolean = true,
+) : PlanItem
+
+/** Something money is saved for in every period, e.g. a savings account: like a bill, but the money stays the user's. */
+data class Pot(
+    override val id: Long = 0,
+    override val name: String,
+    override val amount: Long,
+    override val active: Boolean = true,
+) : PlanItem {
+    companion object {
+        /** The name of the first pot, for someone who just saves. */
+        const val DEFAULT_NAME = "เงินเก็บ"
     }
 }
 
 /** Money received during a period. The pay that starts a period is its starting money, not an income. */
 data class Income(val id: Long = 0, val amount: Long, val time: Long, val note: String = "")
 
-/** A bill in one plan: what the plan holds back for it, and what has been paid towards it. */
-data class BillStatus(val bill: Bill, val planned: Long, val paid: Long, val paidOn: LocalDate?) {
+/** Money put into a pot, e.g. transferred to a savings account. It isn't an expense. */
+data class Deposit(val id: Long = 0, val potId: Long, val amount: Long, val time: Long, val note: String = "")
+
+/** A bill or a pot in one plan. */
+sealed interface ItemStatus {
+    val item: PlanItem
+    /** What the plan holds back for it. */
+    val planned: Long
+    /** What is still to be paid, or put aside. */
+    val due: Long
+}
+
+/** A bill in one plan, and what has been paid towards it. */
+data class BillStatus(val bill: Bill, override val planned: Long, val paid: Long, val paidOn: LocalDate?) : ItemStatus {
     val isPaid: Boolean get() = paidOn != null
+    override val item get() = bill
+    override val due get() = if (isPaid) 0L else planned
+}
+
+/** A pot in one plan, and what has gone into it during the period, the earliest first. */
+data class PotStatus(val pot: Pot, override val planned: Long, val deposits: List<Deposit>) : ItemStatus {
+    val putAside: Long get() = deposits.sumOf { it.amount }
+    override val item get() = pot
+    override val due get() = (planned - putAside).coerceAtLeast(0L)
 }
 
 data class PlanStatus(
     val plan: Plan,
     val bills: List<BillStatus>,
+    val pots: List<PotStatus>,
     val incomes: List<Income>,
     /** Each day's budget from the first day through today, or through the last day once the period is over. */
     val days: List<DayBudget>,
@@ -111,11 +162,11 @@ data class PlanStatus(
     val finished: Boolean,
     /** Starting money + income − bills − target − reserve: what the whole period may spend. */
     val forSpending: Long,
-    /** Saved if nothing more is spent; for a finished period, what it saved. */
+    /** Saved if nothing more is spent, whether it is in a pot yet or not; for a finished period, what it saved. */
     val saved: Long,
 )
 
-/** How saving one expense changes today's budget. */
+/** How recording something changes today's budget. */
 data class BudgetImpact(
     val before: DayBudget,
     val after: DayBudget,
@@ -127,6 +178,7 @@ data class BudgetImpact(
 object PlanMath {
     fun Expense.date(): LocalDate = time.toLocalDateTime().toLocalDate()
     fun Income.date(): LocalDate = time.toLocalDateTime().toLocalDate()
+    fun Deposit.date(): LocalDate = time.toLocalDateTime().toLocalDate()
 
     /** Spending per day that counts against the daily limit: not a payment of one of [billIds], not excluded. */
     fun spending(expenses: List<Expense>, billIds: Set<Long>): Map<LocalDate, Long> =
@@ -135,8 +187,25 @@ object PlanMath {
             .mapValues { (_, list) -> list.sumOf { it.amount } }
 
     /**
-     * [bills]: the plan's bills with the amount it planned for each. [expenses] and [incomes] may
-     * include records outside the period; they are ignored.
+     * What went into savings on top of what the plan holds back for them ([planned], by pot), per day. A pot
+     * the plan doesn't have has nothing held back.
+     */
+    private fun extraSavings(planned: Map<Long, Long>, deposits: List<Deposit>): Map<LocalDate, Long> {
+        val inPots = HashMap<Long, Long>()
+        val extra = HashMap<LocalDate, Long>()
+        for (d in deposits.sortedBy { it.time }) {
+            val held = planned[d.potId] ?: 0L
+            val before = inPots[d.potId] ?: 0L
+            val after = before + d.amount
+            inPots[d.potId] = after
+            extra.merge(d.date(), maxOf(after, held) - maxOf(before, held), Long::plus)
+        }
+        return extra
+    }
+
+    /**
+     * [bills] and [pots]: the plan's, with the amount it planned for each. [expenses], [incomes] and [deposits]
+     * may include records outside the period; they are ignored.
      */
     fun status(
         plan: Plan,
@@ -144,6 +213,8 @@ object PlanMath {
         expenses: List<Expense>,
         incomes: List<Income>,
         today: LocalDate,
+        pots: List<Pair<Pot, Long>> = emptyList(),
+        deposits: List<Deposit> = emptyList(),
     ): PlanStatus {
         val inPlan = expenses.filter { it.date() in plan }
         val billIds = bills.map { it.first.id }.toSet()
@@ -156,6 +227,8 @@ object PlanMath {
         val spentByDay = spending(inPlan, billIds)
         val planIncomes = incomes.filter { it.date() in plan }.sortedBy { it.time }
         val incomeByDay = planIncomes.groupBy { it.date() }.mapValues { (_, list) -> list.sumOf { it.amount } }
+        val planDeposits = deposits.filter { it.date() in plan }.sortedBy { it.time }
+        val extraByDay = extraSavings(pots.associate { (pot, planned) -> pot.id to planned }, planDeposits)
         val savings = SavingsPlan(
             start = plan.start,
             end = plan.end,
@@ -166,11 +239,16 @@ object PlanMath {
             mode = plan.mode,
         )
         val tomorrow = today.plusDays(1)
-        val withTomorrow = if (today.isBefore(plan.start)) emptyList() else DailyBudget.history(savings, tomorrow, spentByDay, incomeByDay)
+        val withTomorrow = if (today.isBefore(plan.start)) {
+            emptyList()
+        } else {
+            DailyBudget.history(savings, tomorrow, spentByDay, incomeByDay, extraByDay)
+        }
         val days = withTomorrow.filter { it.date != tomorrow }
         return PlanStatus(
             plan = plan,
             bills = billStatus,
+            pots = pots.map { (pot, planned) -> PotStatus(pot, planned, planDeposits.filter { it.potId == pot.id }) },
             incomes = planIncomes,
             days = days,
             today = if (today in plan) days.last() else null,
@@ -184,7 +262,10 @@ object PlanMath {
     fun forSpending(plan: Plan, bills: Long, income: Long): Long =
         plan.startingMoney + income - bills - plan.target - plan.reserve
 
-    /** How replacing [before] with [after] (a new expense has no [before]; a deleted one no [after]) changes today. */
+    /**
+     * How replacing [before] with [after] (a new expense has no [before]; a deleted one no [after]) changes
+     * today. [saving]: money put into a pot, in place of an expense.
+     */
     fun impact(
         plan: Plan,
         bills: List<Pair<Bill, Long>>,
@@ -193,28 +274,37 @@ object PlanMath {
         today: LocalDate,
         before: Expense?,
         after: Expense?,
+        pots: List<Pair<Pot, Long>> = emptyList(),
+        deposits: List<Deposit> = emptyList(),
+        saving: Deposit? = null,
     ): BudgetImpact? {
         if (today !in plan) return null
         val changed = expenses.filter { before == null || it.id != before.id } + listOfNotNull(after)
-        val was = status(plan, bills, expenses, incomes, today)
-        val now = status(plan, bills, changed, incomes, today)
+        val was = status(plan, bills, expenses, incomes, today, pots, deposits)
+        val now = status(plan, bills, changed, incomes, today, pots, deposits + listOfNotNull(saving))
         return BudgetImpact(was.today ?: return null, now.today ?: return null, now.tomorrowLimit)
     }
 
     /**
      * The money a plan beginning [today] starts with, for someone who has [now] left at this moment. What is
-     * already recorded today counts in the plan too, so that spending is added back and money received is
-     * taken off again: otherwise both would count twice. Not below 0: then some of today's spending isn't
-     * recorded yet.
+     * already recorded today counts in the plan too, so what was spent and put aside is added back and money
+     * received is taken off again: otherwise it would count twice. Not below 0: then some of today's spending
+     * isn't recorded yet.
      */
-    fun startingMoney(now: Long, today: LocalDate, expenses: List<Expense>, incomes: List<Income>): Long =
-        (now + spentOn(today, expenses) - receivedOn(today, incomes)).coerceAtLeast(0)
+    fun startingMoney(now: Long, today: LocalDate, expenses: List<Expense>, incomes: List<Income>, deposits: List<Deposit> = emptyList()): Long =
+        (now + spentOn(today, expenses) + putAsideOn(today, deposits) - receivedOn(today, incomes)).coerceAtLeast(0)
+
+    /** The other way round: what there is now, for a plan beginning [today] to start with [startingMoney]. */
+    fun moneyNow(startingMoney: Long, today: LocalDate, expenses: List<Expense>, incomes: List<Income>, deposits: List<Deposit>): Long =
+        startingMoney - spentOn(today, expenses) - putAsideOn(today, deposits) + receivedOn(today, incomes)
 
     /** Everything recorded on [day] that a plan counts: spending and bills, but not what is left out of the budget. */
     fun spentOn(day: LocalDate, expenses: List<Expense>): Long =
         expenses.filter { !it.excluded && it.date() == day }.sumOf { it.amount }
 
     fun receivedOn(day: LocalDate, incomes: List<Income>): Long = incomes.filter { it.date() == day }.sumOf { it.amount }
+
+    fun putAsideOn(day: LocalDate, deposits: List<Deposit>): Long = deposits.filter { it.date() == day }.sumOf { it.amount }
 
     /**
      * Average spent per day over the 30 days before [today], leaving out fixed costs, bill payments
@@ -241,17 +331,21 @@ object PlanMath {
     }
 
     /**
-     * The unpaid bill a slip most likely pays: one whose name appears in [texts] (the slip's memo and
-     * receiver), otherwise the only unpaid bill planned at exactly [amount].
+     * What a slip for [amount] most likely is among what the plan still holds money back for: a bill or a pot
+     * whose name is in the [memo], a bill whose name is the [receiver]'s, otherwise the only one waiting for
+     * exactly [amount], if that is a bill. The amount alone never makes it savings, nor does the receiver:
+     * an expense taken for savings would be missing from the expenses.
      */
-    fun suggestBill(bills: List<BillStatus>, amount: Long?, texts: List<String>): Bill? {
-        val unpaid = bills.filter { !it.isPaid }
-        unpaid.firstOrNull { b ->
-            val name = b.bill.name.trim()
-            name.length >= 2 && texts.any { it.contains(name, ignoreCase = true) }
-        }?.let { return it.bill }
-        if (amount == null) return null
-        return unpaid.singleOrNull { it.planned == amount }?.bill
+    fun suggest(items: List<ItemStatus>, amount: Long?, memo: String?, receiver: String?): PlanItem? {
+        fun String?.names(item: PlanItem): Boolean {
+            val name = item.name.trim()
+            return this != null && name.length >= 2 && contains(name, ignoreCase = true)
+        }
+        val due = items.filter { it.due > 0 }
+        val status = due.firstOrNull { memo.names(it.item) }
+            ?: due.firstOrNull { it is BillStatus && receiver.names(it.item) }
+            ?: due.singleOrNull { it.due == amount }?.takeIf { it is BillStatus }
+        return status?.item
     }
 
     /**
